@@ -644,6 +644,128 @@ pub fn sync_playlist(
     Ok(added)
 }
 
+// ================= 缓存子系统 =================
+// 目录 {app_data}/bili_cache/{bvid}.m4s。扩展名故意用 .m4s：scanner 扩展名白名单
+// （mp3/flac/m4a/wav/ogg）不含它，即使用户把 app_data 加进扫描根也不会被收进本地图库
+// ——与"不进 tracks 表"互为双保险。仅缓存音频（192k AAC 音轨），不含视频画面。
+
+pub fn cache_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
+    use tauri::Manager;
+    let d = app
+        .path()
+        .app_data_dir()
+        .expect("no app data dir")
+        .join("bili_cache");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+pub fn cache_path(app: &tauri::AppHandle, bvid: &str) -> std::path::PathBuf {
+    cache_dir(app).join(format!("{bvid}.m4s"))
+}
+
+pub fn cache_info(app: &tauri::AppHandle) -> serde_json::Value {
+    let dir = cache_dir(app);
+    let (mut bytes, mut files) = (0u64, 0u64);
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if let Ok(m) = e.metadata() {
+                bytes += m.len();
+                files += 1;
+            }
+        }
+    }
+    serde_json::json!({ "usedMb": bytes / 1024 / 1024, "files": files })
+}
+
+pub fn clear_cache(conn: &Connection, app: &tauri::AppHandle) -> serde_json::Value {
+    let dir = cache_dir(app);
+    let mut freed = 0u64;
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if let Ok(m) = e.metadata() {
+                freed += m.len();
+            }
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let _ = conn.execute("UPDATE bili_tracks SET cached=0", []);
+    serde_json::json!({ "freedMb": freed / 1024 / 1024 })
+}
+
+/// 下载单曲缓存：resolve → 流式写 .part → rename → cached=1。
+/// 已缓存（标记 + 文件都在）直接返回。URL 依次尝试 baseUrl/backupUrl
+pub fn download_track(
+    app: &tauri::AppHandle,
+    conn: &Connection,
+    client: &mut BiliClient,
+    tid: i64,
+    progress: &dyn Fn(u64, u64),
+) -> Result<(), String> {
+    let (bvid, cid, cached): (String, i64, i64) = conn
+        .query_row(
+            "SELECT bvid, cid, cached FROM bili_tracks WHERE id=?1",
+            [tid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| format!("读取曲目失败: {e}"))?;
+    let dst = cache_path(app, &bvid);
+    if cached != 0 && dst.is_file() {
+        return Ok(());
+    }
+    let (cid_new, urls, hint_size) = client.resolve_audio(&bvid, cid)?;
+    if cid_new != cid {
+        let _ = conn.execute(
+            "UPDATE bili_tracks SET cid=?1 WHERE id=?2",
+            rusqlite::params![cid_new, tid],
+        );
+    }
+    let http = cdn_client()?;
+    let part = dst.with_extension("m4s.part");
+    let mut last_err = String::new();
+    for url in urls.iter() {
+        let resp = match http.get(url).send() {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                last_err = format!("HTTP {}", r.status());
+                continue;
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                continue;
+            }
+        };
+        let total = resp.content_length().unwrap_or(hint_size);
+        use std::io::{Read, Write};
+        let mut file = std::fs::File::create(&part).map_err(|e| format!("创建临时文件失败: {e}"))?;
+        let mut reader = resp;
+        let mut buf = [0u8; 64 * 1024];
+        let (mut received, mut last_tick) = (0u64, 0u64);
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| format!("下载中断: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).map_err(|e| format!("写盘失败: {e}"))?;
+            received += n as u64;
+            // 进度节流：每 512KB 回调一次（单曲 6-9MB，避免事件风暴）
+            if received - last_tick >= 512 * 1024 || received >= total {
+                last_tick = received;
+                progress(received, total);
+            }
+        }
+        drop(file);
+        std::fs::rename(&part, &dst).map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            format!("缓存落盘失败: {e}")
+        })?;
+        let _ = conn.execute("UPDATE bili_tracks SET cached=1 WHERE id=?1", [tid]);
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&part);
+    Err(format!("音频流下载失败: {last_err}"))
+}
+
 // ================= 测试 =================
 
 #[cfg(test)]

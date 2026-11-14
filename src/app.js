@@ -191,7 +191,7 @@ function render() {
     if (keepScroll != null) { const b = document.getElementById('setBody'); if (b) b.scrollTop = keepScroll; }
     bindSetSpy();
     // 已隐藏列表默认折叠：仅展开过才加载（首次展开在 toggleHiddenList 里触发）
-    requestAnimationFrame(() => { loadAutoBk(); if (hiddenOpen) loadHidden(); });
+    requestAnimationFrame(() => { loadAutoBk(); loadBiliCacheInfo(); if (hiddenOpen) loadHidden(); });
   }
   // 视图切换回到顶部（保留滚动位置会"落"在中部）
   const mainEl = document.getElementById('main');
@@ -1618,6 +1618,22 @@ async function clearCache(btn) {
 }
 const fmtMB = mb => mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB';
 const CACHE_OPTS = [512, 1024, 2048, 4096, 8192, 0];
+let BILI_CACHE_INFO = { usedMb: 0, files: 0 };
+async function loadBiliCacheInfo() {
+  try {
+    BILI_CACHE_INFO = await invoke('get_bili_cache_info');
+    if (state.view === 'settings') render();
+  } catch { /* 静默 */ }
+}
+async function clearBiliCache(btn) {
+  btn.disabled = true;
+  try {
+    const r = await invoke('clear_bili_cache');
+    toast(`已清理，释放 ${r.freedMb} MB`, 'ok');
+    await loadBiliCacheInfo();
+    if (state.view === 'online') loadOnlineView();
+  } catch (e) { toast(String(e), 'err'); btn.disabled = false; }
+}
 let FADE_MS = 10;
 const FADE_OPTS = [5, 10, 20, 50, 100, 200, 500];
 async function loadFade() { FADE_MS = await invoke('get_fade'); }
@@ -2141,6 +2157,10 @@ function vSettings() {
         ${CACHE_OPTS.map(mb => `<option value="${mb}" ${CACHE_INFO.limit_mb === mb ? 'selected' : ''}>${mb === 0 ? '不限制' : fmtMB(mb)}</option>`).join('')}
       </select>
       <button class="btn sm" onclick="clearCache(this)">清理缓存</button></div></div>
+    <div class="set-card"><h3>在线歌单缓存</h3>
+     <p class="desc">B 站在线歌单的音频缓存：缓存后断网可播、二刷零流量。缓存<b>仅保存音频（最高 192kbps AAC），不保存视频画面</b>；文件不受本地曲库扫描影响。</p>
+     <div class="frow"><span>当前占用 <b>${fmtMB(BILI_CACHE_INFO.usedMb || 0)}</b> · ${BILI_CACHE_INFO.files || 0} 首</span>
+      <button class="btn sm" onclick="clearBiliCache(this)">清理缓存</button></div></div>
     <div class="set-card"><h3>备份与恢复</h3>
      <p class="desc">备份包含曲库、播放会话、设置与封面；恢复会覆盖当前数据，完成后需重启应用。</p>
      <div class="frow">
@@ -2287,6 +2307,7 @@ function vOnline() {
     <div class="acts">
       <button class="btn pri" onclick="playBiliPl(${p.id})">▶ 播放全部</button>
       <button class="btn" onclick="uiBiliAdd(${p.id})">＋ 添加视频/合集</button>
+      <button class="btn" onclick="biliCacheAll(${p.id})" title="缓存全部音频（仅音乐，不含视频画面）">⤓ 缓存全部</button>
       ${isSeason ? `<button class="btn" onclick="biliSyncNow(${p.id})">⟳ 立即同步</button>
       <button class="btn" onclick="biliToggleSub(${p.id},${p.subscribed ? 'false' : 'true'})">${p.subscribed ? '取消订阅' : '订阅追更'}</button>` : ''}
     </div></div></div>
@@ -2338,6 +2359,7 @@ async function loadOnlineView() {
         <div class="ar">${esc(t.upper || '—')}</div>
         <div class="ar" style="color:var(--tx2);font-size:12px">${t.pubdate ? fmtDate(t.pubdate) : '—'}</div>
         <div class="du"><span class="dt">${fmt(t.duration)}</span><span class="ops">
+          <button class="icobtn" title="缓存音频（仅音乐，不含视频画面；缓存后断网可播）" onclick="event.stopPropagation();biliCacheTrack(${t.id})">${t.cached ? '✓' : '⤓'}</button>
           <button class="icobtn" title="在当前歌单隐藏（其他歌单不受影响）" onclick="event.stopPropagation();biliHide(${t.id},true)">隐藏</button>
         </span></div></div>`).join('');
   }
@@ -2375,6 +2397,17 @@ function biliSortBy(key) {
     s.key = key; s.dir = 1;
   }
   loadOnlineView();
+}
+
+async function biliCacheTrack(tid) {
+  try { await invoke('bili_cache_track', { tid }); }
+  catch (e) { toast(String(e), 'err'); }
+}
+async function biliCacheAll(pid) {
+  try {
+    const n = await invoke('bili_cache_playlist', { pid });
+    toast(n ? `开始缓存 ${n} 首（后台下载，仅音频）` : '全部已缓存', n ? 'ok' : 'info');
+  } catch (e) { toast(String(e), 'err'); }
 }
 
 async function biliHide(tid, hidden) {
@@ -3357,6 +3390,14 @@ async function doRemoveRoot(path, btn) {
     else if (!auto) toast('已是最新', 'info'); // 自动轮询无更新保持静默
     refresh();
     if (state.view === 'online') loadOnlineView();
+  });
+  // 缓存完成：更新详情缓存标记并局部重绘（进度事件量大不做 UI，下载快）
+  listen('bili-cache-done', e => {
+    const { tid, error } = e.payload;
+    const t = BILI_DETAIL?.tracks?.find(x => x.id === tid);
+    if (t) t.cached = !error;
+    if (state.view === 'online') loadOnlineView();
+    if (error) toast(`缓存失败：${error}`, 'err');
   });
   listen('enrich-progress', e => {
     const { done, total, title } = e.payload;

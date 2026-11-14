@@ -1227,17 +1227,37 @@ fn bili_load_and_play(
         )
         .map_err(|e| format!("读取曲目失败: {e}"))?;
     let mut client = bili::BiliClient::new()?;
-    let (cid_new, urls, _size) = client.resolve_audio(&bvid, cid)?;
-    if cid_new != cid {
-        cid = cid_new;
-        let _ = conn.execute(
-            "UPDATE bili_tracks SET cid=?1 WHERE id=?2",
-            rusqlite::params![cid, tid],
-        );
-    }
-    let reader = bili_audio::HttpRangeReader::new(&urls[0])?;
+    // 播放源：缓存命中（标记+文件双校验）→ 本地文件零网络；否则 resolve 在线流
+    let src: Box<dyn bili_audio::ReadSeek> = if _cached != 0 {
+        let p = bili::cache_path(app, &bvid);
+        if p.is_file() {
+            Box::new(std::io::BufReader::new(
+                std::fs::File::open(&p).map_err(|e| format!("打开缓存失败: {e}"))?,
+            ))
+        } else {
+            let (cid_new, urls, _size) = client.resolve_audio(&bvid, cid)?;
+            if cid_new != cid {
+                cid = cid_new;
+                let _ = conn.execute(
+                    "UPDATE bili_tracks SET cid=?1 WHERE id=?2",
+                    rusqlite::params![cid, tid],
+                );
+            }
+            Box::new(bili_audio::HttpRangeReader::new(&urls[0])?)
+        }
+    } else {
+        let (cid_new, urls, _size) = client.resolve_audio(&bvid, cid)?;
+        if cid_new != cid {
+            cid = cid_new;
+            let _ = conn.execute(
+                "UPDATE bili_tracks SET cid=?1 WHERE id=?2",
+                rusqlite::params![cid, tid],
+            );
+        }
+        Box::new(bili_audio::HttpRangeReader::new(&urls[0])?)
+    };
     let _ = bp.tx.send(bili_audio::BiliCmd::Play {
-        src: Box::new(reader),
+        src,
         duration,
         tid,
     });
@@ -1624,6 +1644,88 @@ fn bili_toggle_play(bp: State<'_, BiliPlayer>) {
 #[tauri::command]
 fn bili_stop(bp: State<'_, BiliPlayer>) {
     bp.stop();
+}
+
+/// 缓存单曲：后台线程下载，进度/完成走事件
+#[tauri::command]
+fn bili_cache_track(app: AppHandle, tid: i64) -> Result<(), String> {
+    let db_path = db::db_path(&app);
+    let app2 = app.clone();
+    std::thread::Builder::new()
+        .name("lyra-bili-cache".into())
+        .spawn(move || {
+            let conn = match rusqlite::Connection::open(&db_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = app2.emit("bili-cache-done", serde_json::json!({ "tid": tid, "error": e.to_string() }));
+                    return;
+                }
+            };
+            let mut client = match bili::BiliClient::new() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = app2.emit("bili-cache-done", serde_json::json!({ "tid": tid, "error": e }));
+                    return;
+                }
+            };
+            let app3 = app2.clone();
+            let r = bili::download_track(&app2, &conn, &mut client, tid, &|recv, total| {
+                let _ = app3.emit("bili-cache-progress", serde_json::json!({ "tid": tid, "received": recv, "total": total }));
+            });
+            let payload = match r {
+                Ok(()) => serde_json::json!({ "tid": tid }),
+                Err(e) => serde_json::json!({ "tid": tid, "error": e }),
+            };
+            let _ = app2.emit("bili-cache-done", payload);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 缓存整个歌单：逐曲顺序后台下载（未缓存的）
+#[tauri::command]
+fn bili_cache_playlist(app: AppHandle, db: State<'_, Mutex<Db>>, pid: i64) -> Result<usize, String> {
+    let tids: Vec<i64> = {
+        let conn = &db.lock().unwrap().0;
+        conn.prepare("SELECT id FROM bili_tracks WHERE playlist_id=?1 AND hidden=0 AND cached=0 ORDER BY position")
+            .and_then(|mut s| {
+                s.query_map([pid], |r| r.get(0))
+                    .map(|rows| rows.filter_map(|x| x.ok()).collect())
+            })
+            .map_err(|e| e.to_string())?
+    };
+    let n = tids.len();
+    let db_path = db::db_path(&app);
+    let app2 = app.clone();
+    std::thread::Builder::new()
+        .name("lyra-bili-cache-all".into())
+        .spawn(move || {
+            let conn = match rusqlite::Connection::open(&db_path) {
+                Ok(c) => c,
+                Err(_) => return,
+            };
+            for tid in tids {
+                if let Ok(mut client) = bili::BiliClient::new() {
+                    let app3 = app2.clone();
+                    let _ = bili::download_track(&app2, &conn, &mut client, tid, &|recv, total| {
+                        let _ = app3.emit("bili-cache-progress", serde_json::json!({ "tid": tid, "received": recv, "total": total }));
+                    });
+                }
+                let _ = app2.emit("bili-cache-done", serde_json::json!({ "tid": tid }));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
+#[tauri::command]
+fn get_bili_cache_info(app: AppHandle) -> serde_json::Value {
+    bili::cache_info(&app)
+}
+
+#[tauri::command]
+fn clear_bili_cache(app: AppHandle, db: State<'_, Mutex<Db>>) -> Result<serde_json::Value, String> {
+    Ok(bili::clear_cache(&db.lock().unwrap().0, &app))
 }
 
 /// 手动下一首：越界回队列头（列表循环，与本地默认 repeat 行为一致）
@@ -3939,6 +4041,10 @@ fn main() {
             bili_prev,
             bili_seek,
             bili_set_volume,
+            bili_cache_track,
+            bili_cache_playlist,
+            get_bili_cache_info,
+            clear_bili_cache,
         ])
         .build(tauri::generate_context!())
         .expect("error while building lyra")
