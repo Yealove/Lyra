@@ -188,6 +188,8 @@ pub struct BiliPlayer {
     pub cur_pid: AtomicI64,
     /// 会话恢复的起始位置（ms）：下次 load 完成后 seek 一次并清零
     pub pending_pos_ms: AtomicU64,
+    /// 随机播放（跟随全局 shuffle 设置；顺序模式列表循环）
+    pub shuffle: AtomicBool,
 }
 
 impl BiliPlayer {
@@ -206,6 +208,7 @@ impl BiliPlayer {
             cur_index: AtomicI64::new(-1),
             cur_pid: AtomicI64::new(-1),
             pending_pos_ms: AtomicU64::new(0),
+            shuffle: AtomicBool::new(false),
         })
     }
 

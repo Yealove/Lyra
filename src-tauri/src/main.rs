@@ -1482,9 +1482,9 @@ fn spawn_bili_ticker(app: AppHandle) {
                         serde_json::json!({ "tid": tid, "message": e }),
                     );
                 }
-                let next = bp.cur_index.load(std::sync::atomic::Ordering::Relaxed) + 1;
                 let q = bp.queue.lock().unwrap().clone();
-                if (next as usize) < q.len() {
+                let next = bili_pick_next(&bp, q.len());
+                if !q.is_empty() {
                     match bili_load_and_play(&app, &db_path, &bp, next) {
                         Ok(()) => fail_streak = 0,
                         Err(e) => {
@@ -2033,6 +2033,42 @@ fn clear_bili_cache(app: AppHandle, db: State<'_, Mutex<Db>>) -> Result<serde_js
     Ok(bili::clear_cache(&db.lock().unwrap().0, &app))
 }
 
+/// 下一曲选择：随机模式（跟全局 shuffle）随机跳（避免重复当前曲），
+/// 顺序模式 cur+1 尾部回 0（列表循环，与本地默认行为一致）
+fn bili_pick_next(bp: &BiliPlayer, len: usize) -> i64 {
+    let cur = bp.cur_index.load(std::sync::atomic::Ordering::Relaxed);
+    if bp.shuffle.load(std::sync::atomic::Ordering::Relaxed) && len > 1 {
+        let mut r = fastrand_range(0, len as i64);
+        if r == cur {
+            r = (r + 1) % len as i64;
+        }
+        r
+    } else if cur + 1 >= len as i64 {
+        0
+    } else {
+        cur + 1
+    }
+}
+
+/// 轻量伪随机（避免为一次 shuffle 引入 rand crate）
+fn fastrand_range(min: i64, max: i64) -> i64 {
+    let ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos() as i64;
+    if max <= min {
+        return min;
+    }
+    min + (ns.abs() % (max - min))
+}
+
+/// B 站管线随机开关（跟随全局 shuffle 设置）
+#[tauri::command]
+fn bili_set_shuffle(bp: State<'_, BiliPlayer>, on: bool) {
+    bp.shuffle
+        .store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// 手动下一首：越界回队列头（列表循环，与本地默认 repeat 行为一致）。
 /// async + spawn_blocking：构造含 2-5s 网络，同步命令会阻塞主线程
 /// （tauri 2 同步命令在主线程执行），导致暂停等所有命令排队卡顿
@@ -2043,8 +2079,7 @@ async fn bili_next(app: AppHandle) -> Result<(), String> {
     if q.is_empty() {
         return Ok(());
     }
-    let cur = bp.cur_index.load(std::sync::atomic::Ordering::Relaxed);
-    let next = if cur + 1 >= q.len() as i64 { 0 } else { cur + 1 };
+    let next = bili_pick_next(&bp, q.len());
     // 立即停当前曲：构造期间（预载未命中时 2-5s 网络）不再出声——消除"点了还在响"的卡感
     let _ = bp.tx.send(bili_audio::BiliCmd::Pause);
     let db = db::db_path(&app);
@@ -4421,6 +4456,7 @@ fn main() {
             bili_play_tracks,
             bili_play_one,
             bili_toggle_play,
+            bili_set_shuffle,
             bili_pause,
             bili_resume,
             bili_queue_list,

@@ -2964,6 +2964,8 @@ async function setShuffleMode(m) {
   m = m > 0 ? 1 : 0;
   state.shuffleMode = m;
   state.shuffle = m > 0;
+  // B 站管线独立队列，随机开关需单独同步（顺序模式两端都是列表循环）
+  invoke('bili_set_shuffle', { on: m > 0 }).catch(() => {});
   syncShuffleBtn(m);
   try { await invoke('set_shuffle_mode', { mode: m }); } catch (e) { toast(String(e), 'err'); }
   toast(m ? '随机播放：开 · 所有歌曲随机' : '随机播放：关 · 按队列顺序', 'info');
@@ -3147,6 +3149,11 @@ function syncBar() {
     if (b) b.hidden = !(state.src === 'bili' && state.biliNow?.bvid);
     const bl = document.getElementById('btnLyrics');
     if (bl) bl.hidden = state.src === 'bili';
+    // 本地管线专属功能（倍速/A-B，B 站管线不支持）随音源隐藏；睡眠定时保留（双源均生效）
+    for (const id of ['btnSpeed', 'btnAb']) {
+      const el = document.getElementById(id);
+      if (el) el.hidden = state.src === 'bili';
+    }
   }
   // 队列可能被随机重建，state.queue 只在队列面板打开时同步 → 当前曲以后端推送为准
   // B 站模式：播放条展示 biliNow（在线曲目不入 L.tracks，本地查找必空）
@@ -3743,6 +3750,19 @@ async function doRemoveRoot(path, btn) {
       // 侧栏进度条已移除，扫描进度静默（完成时 scan-done 事件有 toast）
     });
     await listen('playback-position', e => {
+      // 睡眠定时到点 → 按当前活动源暂停（须在音源过滤之前——否则 B 站/视频
+      // 播放时下面 return 导致定时器永不触发）
+      if (sleepAt && Date.now() >= sleepAt) {
+        sleepAt = 0; btnSleep.classList.remove('on');
+        if (state.src === 'bili') {
+          invoke('bili_pause').catch(() => {});
+          const mv = document.getElementById('mseVideo');
+          if (videoOverlay.style.display !== 'none' && mv && !mv.paused) mv.pause();
+        } else {
+          invoke('toggle_play');
+        }
+        toast('睡眠定时到了，已暂停播放 🌙', 'info');
+      }
       // 双管线互斥：本地 ticker 恒发事件（暂停也发），B 站播放时必须忽略，
       // 否则两路事件交替改写 state.t/dur → 时间轴来回跳变闪烁
       if (state.src !== 'local') return;
@@ -3771,12 +3791,6 @@ async function doRemoveRoot(path, btn) {
       if (lyrics.classList.contains('open')) {
         lyrics.classList.toggle('playing', !!p.playing);
         updateLyricHighlight();
-      }
-      // 睡眠定时到点 → 暂停
-      if (sleepAt && Date.now() >= sleepAt) {
-        sleepAt = 0; btnSleep.classList.remove('on');
-        invoke('toggle_play');
-        toast('睡眠定时到了，已暂停播放 🌙', 'info');
       }
     });
   } catch (e) {
