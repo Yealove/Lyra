@@ -1262,6 +1262,11 @@ fn bili_load_and_play(
         tid,
     });
     bp.cur_index.store(idx, std::sync::atomic::Ordering::Relaxed);
+    // 会话恢复的起始位置：加载完成后 seek 一次（播放/暂停态均可）并清零
+    let pending = bp.pending_pos_ms.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if pending > 0 {
+        let _ = bp.tx.send(bili_audio::BiliCmd::Seek(pending));
+    }
     let _ = app.emit(
         "bili-track-loaded",
         serde_json::json!({ "tid": tid, "title": title, "index": idx }),
@@ -1610,6 +1615,7 @@ fn bili_play_tracks(
         .volume
         .store(f32::to_bits(player.volume()), std::sync::atomic::Ordering::Relaxed);
     *bp.queue.lock().unwrap() = ids;
+    bp.cur_pid.store(pid, std::sync::atomic::Ordering::Relaxed);
     bili_load_and_play(&app, &db::db_path(&app), &bp, start as i64)
 }
 
@@ -1629,16 +1635,62 @@ fn bili_play_one(
 }
 
 #[tauri::command]
-fn bili_toggle_play(bp: State<'_, BiliPlayer>) {
-    if bp.st.loaded.load(std::sync::atomic::Ordering::Relaxed)
-        && !bili_audio::check_ended(&bp.st, bp.position_ms())
-    {
-        if bp.st.playing.load(std::sync::atomic::Ordering::Relaxed) {
-            let _ = bp.tx.send(bili_audio::BiliCmd::Pause);
-        } else {
-            let _ = bp.tx.send(bili_audio::BiliCmd::Resume);
+fn bili_toggle_play(app: AppHandle, bp: State<'_, BiliPlayer>) {
+    let loaded = bp.st.loaded.load(std::sync::atomic::Ordering::Relaxed);
+    let ended = bili_audio::check_ended(&bp.st, bp.position_ms());
+    if !loaded || ended {
+        // 会话恢复后的懒加载：队列与 cur_index 已恢复（未加载），点播放从当前曲开始
+        let idx = bp.cur_index.load(std::sync::atomic::Ordering::Relaxed);
+        if idx >= 0 && (idx as usize) < bp.queue.lock().unwrap().len() {
+            let _ = bili_load_and_play(&app, &db::db_path(&app), &bp, idx);
         }
+        return;
     }
+    if bp.st.playing.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = bp.tx.send(bili_audio::BiliCmd::Pause);
+    } else {
+        let _ = bp.tx.send(bili_audio::BiliCmd::Resume);
+    }
+}
+
+/// B 站管线状态快照：前端 reload 后对齐 activeSource 用
+#[tauri::command]
+fn bili_get_state(bp: State<'_, BiliPlayer>) -> serde_json::Value {
+    serde_json::json!({
+        "tid": bp.st.cur_tid.load(std::sync::atomic::Ordering::Relaxed),
+        "playing": bp.st.playing.load(std::sync::atomic::Ordering::Relaxed),
+        "queueIndex": bp.cur_index.load(std::sync::atomic::Ordering::Relaxed),
+        "queueLen": bp.queue.lock().unwrap().len(),
+        "pid": bp.cur_pid.load(std::sync::atomic::Ordering::Relaxed),
+        // 恢复态（未加载）下 position 为 0，补上 pending 恢复位；加载后 pending 清零不重复
+        "positionMs": bp.position_ms() + bp.pending_pos_ms.load(std::sync::atomic::Ordering::Relaxed),
+        "durationMs": bp.st.cur_duration_ms.load(std::sync::atomic::Ordering::Relaxed),
+    })
+}
+
+/// 会话恢复：回填队列/索引/进度（懒加载——点播放才 resolve，避免启动即网络请求）
+#[tauri::command]
+fn bili_restore(
+    player: State<'_, Player>,
+    bp: State<'_, BiliPlayer>,
+    queue: Vec<i64>,
+    index: i64,
+    pid: i64,
+    pos_ms: u64,
+) -> Result<(), String> {
+    if queue.is_empty() || index < 0 {
+        return Ok(());
+    }
+    *bp.queue.lock().unwrap() = queue;
+    bp.cur_index.store(index, std::sync::atomic::Ordering::Relaxed);
+    bp.cur_pid.store(pid, std::sync::atomic::Ordering::Relaxed);
+    bp.pending_pos_ms.store(pos_ms, std::sync::atomic::Ordering::Relaxed);
+    // 恢复元数据供 UI（不加载不发声）：当前曲标记 + 时长占位由前端从详情补
+    bp.st.cur_tid
+        .store(queue[index as usize], std::sync::atomic::Ordering::Relaxed);
+    // 本地会话同期存在：恢复 B 站为最后活动源时本地保持暂停即可
+    let _ = &player;
+    Ok(())
 }
 
 #[tauri::command]
@@ -3446,11 +3498,34 @@ fn get_providers() -> serde_json::Value {
 fn save_session(app: &AppHandle) {
     let player = app.state::<Player>();
     let q = player.queue.lock().unwrap();
+    // B 站管线会话：队列/索引/进度/来源歌单 + 最后活动音源（恢复优先级依据）
+    let bili_sess = app.try_state::<BiliPlayer>().map(|bp| {
+        let bq = bp.queue.lock().unwrap().clone();
+        serde_json::json!({
+            "queue": bq,
+            "index": bp.cur_index.load(std::sync::atomic::Ordering::Relaxed),
+            "position": bp.position_ms() as f64 / 1000.0,
+            "pid": bp.cur_pid.load(std::sync::atomic::Ordering::Relaxed),
+        })
+    });
+    let local_playing = player.is_playing();
+    let bili_tid = app
+        .try_state::<BiliPlayer>()
+        .map(|bp| bp.st.cur_tid.load(std::sync::atomic::Ordering::Relaxed))
+        .unwrap_or(-1);
+    // 活动源：正在出声者优先；双暂停时 B 站有当前曲视为最后操作源
+    let active = if bili_tid >= 0 && (!local_playing || app.try_state::<BiliPlayer>().map(|bp| bp.st.playing.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false)) {
+        "bili"
+    } else {
+        "local"
+    };
     let sess = serde_json::json!({
         "queue": &*q,
         "index": player.cur_index.load(std::sync::atomic::Ordering::Relaxed),
         "position": player.position_ms() as f64 / 1000.0,
         "volume": player.volume(),
+        "bili": bili_sess,
+        "active": active,
     });
     let p = db::db_path(app).with_file_name("session.json");
     let _ = std::fs::write(p, sess.to_string());
@@ -3685,6 +3760,26 @@ fn main() {
                         // 点播放键零延迟；底栏立即恢复时长/进度显示
                         let handle = app.handle().clone();
                         let _ = send_current(&handle, &player, true);
+                    }
+                    // B 站会话恢复（懒加载）：回填队列/索引/进度，点播放才 resolve；不自动出声
+                    if v.get("bili").map(|b| b.is_object()).unwrap_or(false) {
+                        let b = &v["bili"];
+                        let bqid: Vec<i64> = b["queue"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                            .unwrap_or_default();
+                        let bidx = b["index"].as_i64().unwrap_or(-1);
+                        let b_active = v["active"].as_str() == Some("bili");
+                        if !bqid.is_empty() && bidx >= 0 && (bidx as usize) < bqid.len() && b_active {
+                            let bp = app.state::<BiliPlayer>();
+                            *bp.queue.lock().unwrap() = bqid.clone();
+                            bp.cur_index.store(bidx, std::sync::atomic::Ordering::Relaxed);
+                            bp.cur_pid.store(b["pid"].as_i64().unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
+                            bp.pending_pos_ms
+                                .store((b["position"].as_f64().unwrap_or(0.0) * 1000.0) as u64, std::sync::atomic::Ordering::Relaxed);
+                            bp.st.cur_tid.store(bqid[bidx as usize], std::sync::atomic::Ordering::Relaxed);
+                            eprintln!("[session] B 站播放上下文已恢复（懒加载，播放键继续）");
+                        }
                     }
                 }
             }
@@ -4045,6 +4140,8 @@ fn main() {
             bili_cache_playlist,
             get_bili_cache_info,
             clear_bili_cache,
+            bili_get_state,
+            bili_restore,
         ])
         .build(tauri::generate_context!())
         .expect("error while building lyra")

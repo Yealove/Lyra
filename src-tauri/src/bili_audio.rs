@@ -165,6 +165,10 @@ pub struct BiliPlayer {
     /// 播放队列（bili_tracks.id）
     pub queue: Mutex<Vec<i64>>,
     pub cur_index: AtomicI64,
+    /// 队列来源歌单（会话恢复后前端回填上下文用）
+    pub cur_pid: AtomicI64,
+    /// 会话恢复的起始位置（ms）：下次 load 完成后 seek 一次并清零
+    pub pending_pos_ms: AtomicU64,
 }
 
 impl BiliPlayer {
@@ -181,6 +185,8 @@ impl BiliPlayer {
             st,
             queue: Mutex::new(Vec::new()),
             cur_index: AtomicI64::new(-1),
+            cur_pid: AtomicI64::new(-1),
+            pending_pos_ms: AtomicU64::new(0),
         })
     }
 

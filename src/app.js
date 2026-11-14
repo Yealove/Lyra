@@ -3324,6 +3324,26 @@ async function doRemoveRoot(path, btn) {
     toast('事件监听注册失败（时间轴/歌词将不可用）: ' + e, 'err', { sticky: true, copy: true });
   }
   PROVIDERS = await invoke('get_providers');
+  // 页面 reload / 重启后的音源对齐：B 站管线若仍有当前曲（恢复态或仍在播），
+  // 前端 activeSource 切到 bili 并拉取歌单详情填充播放条，避免"声音是 B 站、显示是本地"
+  try {
+    const bs = await invoke('bili_get_state');
+    if (bs.tid >= 0 && bs.queueLen > 0) {
+      state.src = 'bili';
+      state.biliPid = bs.pid;
+      state.playing = bs.playing;
+      state.t = bs.positionMs / 1000;
+      state.dur = bs.durationMs / 1000;
+      if (bs.pid > 0) {
+        BILI_DETAIL = await invoke('bili_playlist_detail', { pid: bs.pid }).catch(() => null);
+        const t = BILI_DETAIL?.tracks?.find(x => x.id === bs.tid);
+        state.biliNow = t
+          ? { tid: bs.tid, title: t.title, cover: t.cover, upper: t.upper }
+          : { tid: bs.tid, title: '在线曲目', cover: null, upper: null };
+      }
+      syncBar();
+    }
+  } catch { /* 命令不存在或无状态时静默 */ }
   await refresh();
   await loadEnrich();
   await loadScanRoots();
