@@ -1264,7 +1264,7 @@ applyTheme();
 function uiNewPlaylist() {
   modal('新建歌单', `<div class="field"><label>歌单名称</label><input id="mName" placeholder="例如：深夜驾驶" onkeydown="if(event.key==='Enter')okNewPl()"></div>
     <label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px;cursor:pointer"><input type="checkbox" id="mIsBili">作为在线歌单（B 站来源，粘贴链接添加内容）</label>`,
-    `<button class="btn" onclick="closeModal();importM3U()">↧ 导入 M3U/M3U8</button><span style="flex:1"></span><button class="btn" onclick="closeModal()">取消</button><button class="btn pri" onclick="okNewPl()">创建</button>`);
+    `<button class="btn" onclick="closeModal();importM3U()">↧ 导入 M3U/M3U8</button><button class="btn" onclick="closeModal();uiBiliAdd()">▶ B站链接</button><span style="flex:1"></span><button class="btn" onclick="closeModal()">取消</button><button class="btn pri" onclick="okNewPl()">创建</button>`);
   setTimeout(() => mName.focus(), 40);
 }
 async function okNewPl() {
