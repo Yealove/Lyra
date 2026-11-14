@@ -74,10 +74,11 @@ function renderSide() {
     + L.biliPlaylists.map(p => `
       <div class="nav-item pl-item ${state.view === 'online' && state.biliPid === p.id ? 'on' : ''}" onclick="go('online',${p.id})" title="${p.subscribed ? '已订阅，自动追更' : '在线歌单（B站）'}${p.hasNew ? '，有更新' : ''}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z" fill="currentColor" stroke="none"/></svg>
-        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span>
-        ${p.hasNew ? '<span class="badge b-new" style="font-size:9px;padding:0 4px;border-radius:4px">NEW</span>' : ''}
-        ${p.subscribed ? '<span style="font-size:9px;opacity:.7" title="已订阅">●</span>' : ''}
-        <span class="badge b-online" style="font-size:9px;padding:0 4px;border-radius:4px;flex:none">在线</span><span class="cnt">${p.count}</span>
+        <span style="flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span>
+        ${p.hasNew ? '<span class="badge b-new" style="font-size:9px;padding:0 4px;border-radius:4px;flex:none">NEW</span>' : ''}
+        ${p.subscribed ? '<span style="font-size:9px;opacity:.7;flex:none" title="已订阅">●</span>' : ''}
+        <span class="badge b-online" style="font-size:9px;padding:0 4px;border-radius:4px;flex:none">在线</span>
+        <span style="flex:1"></span><span class="cnt">${p.count}</span>
         <span class="pl-acts">
           <button title="重命名" onclick="event.stopPropagation();uiBiliRename(${p.id})">✎</button>
           <button title="删除" onclick="event.stopPropagation();uiBiliDelete(${p.id})">🗑</button></span></div>`).join('');
