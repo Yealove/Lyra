@@ -2280,25 +2280,23 @@ function vSettings() {
      <div class="tgl"><div><div class="tt">在线歌单（B 站）</div>
       <div class="td">关闭后隐藏侧栏在线歌单与相关入口、停止在线播放（数据与缓存保留，重新开启即恢复）。订阅追更开关在各个歌单的详情页。</div></div>
       <label class="switch"><input type="checkbox" ${BILI_ON ? 'checked' : ''} onchange="toggleBiliEnabled(this.checked)"><i></i></label></div>
-     </div>
      ${BILI_ON ? `
-    <div class="set-card"><h3>音频缓存</h3>
-     <p class="desc">缓存后断网可播、二刷零流量。缓存<b>仅保存音频（不保存视频画面）</b>；文件不受本地曲库扫描影响。</p>
-     <div class="frow"><span>当前占用 <b>${fmtMB(BILI_CACHE_INFO.usedMb || 0)}</b> · ${BILI_CACHE_INFO.files || 0} 首</span>
-      <button class="btn sm" onclick="clearBiliCache(this)">清理缓存</button></div></div>
-    <div class="set-card"><h3>高音质（B 站登录）</h3>
-     <div class="tgl"><div><div class="tt">启用登录态解锁高音质</div>
-      <div class="td">未登录上限 192kbps AAC；登录后可解锁更高档位（Hi-Res 无损 FLAC 需大会员账号）。对之后的播放与缓存生效，已缓存文件不自动升级。</div></div>
+     <div class="tgl" style="margin-top:4px"><div><div class="tt">高音质（B 站登录）</div>
+      <div class="td">未登录上限 192kbps AAC；登录解锁更高档位（Hi-Res FLAC 需大会员）。对之后的播放与缓存生效，已缓存不自动升级。</div></div>
       <label class="switch"><input type="checkbox" ${BILI_HIRES.enabled ? 'checked' : ''} onchange="biliHiresToggle(this.checked)"><i></i></label></div>
      ${BILI_HIRES.enabled ? `
-     <div class="field" style="margin-top:10px"><label>SESSDATA</label>
+     <div class="field" style="margin:8px 0 0"><label>SESSDATA</label>
       <div style="display:flex;gap:8px">
        <input id="biliSd" type="password" value="${esc(BILI_HIRES.sessdata || '')}" placeholder="粘贴浏览器中的 SESSDATA 值" spellcheck="false" style="flex:1;min-width:220px;padding:8px 12px;border-radius:8px;border:1px solid var(--line2);background:var(--bg2);color:var(--tx0);font-size:12px;font-family:ui-monospace,monospace;outline:none">
        <button class="btn sm" onclick="saveBiliSd(this)">保存</button></div>
-      <p class="desc" style="margin-top:10px;line-height:1.8"><b>获取方式</b>：电脑浏览器登录 bilibili.com → 按 <code>F12</code> 打开开发者工具 → 顶部「应用 / Application」标签 → 左侧「Cookie」→ 选中 <code>https://www.bilibili.com</code> → 找到 <code>SESSDATA</code> 一行 → 复制「值」列的完整内容，粘贴到上方输入框并保存。</p>
+      <p class="desc" style="margin-top:8px;line-height:1.8"><b>获取方式</b>：电脑浏览器登录 bilibili.com → 按 <code>F12</code> 打开开发者工具 → 顶部「应用 / Application」标签 → 左侧「Cookie」→ 选中 <code>https://www.bilibili.com</code> → 找到 <code>SESSDATA</code> 一行 → 复制「值」列的完整内容，粘贴到上方输入框并保存。</p>
       <p class="desc" style="margin-top:6px;line-height:1.8;color:var(--err,#e5484d)"><b>⚠ 风险须知</b>：SESSDATA <b>等同你的 B 站账号登录凭证</b>。本应用将其<b>明文保存在本机</b>配置文件中，仅随音频请求发送至 B 站官方接口，不上传任何第三方服务器。请勿在他人或公用设备上配置；若怀疑泄露，前往 B 站「设置 → 安全中心 → 退出全部设备登录」可使其立即失效。关闭上方开关即自动删除本地记录。</p>
      </div>` : ''}
-    </div>` : ''}`;
+     <div class="frow" style="margin-top:8px"><label>音频缓存</label>
+      <span class="td">占用 <b>${fmtMB(BILI_CACHE_INFO.usedMb || 0)}</b> · ${BILI_CACHE_INFO.files || 0} 首 · 仅音频不含视频，断网可播</span>
+      <button class="btn sm" onclick="clearBiliCache(this)">清理</button></div>
+    ` : ''}
+     </div>`;
 
   const secs = { playback: secPlayback, appearance: secAppearance, lyrics: secLyrics, providers: secProviders, library: secLibrary, feature: secFeature, hidden: secHidden, about: secAbout };
   return `<div class="set-page">
