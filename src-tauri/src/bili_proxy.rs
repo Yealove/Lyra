@@ -21,21 +21,27 @@ pub fn handle_protocol(
     request: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
     let url = request.uri().to_string();
-    // 形如 http://bs.localhost/stream?tid=1&kind=audio&id=0（或 bs://stream?...）
-    let query = url.split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default();
-    let path = url
+    // 兼容两种形式与编码：bs://localhost/stream?x 或 http://bs.localhost/%2Fstream%3Fx
+    let decoded = percent_decode(&url);
+    let query = decoded.split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default();
+    let path = decoded
         .split_once("://")
         .map(|(_, r)| r)
-        .unwrap_or(&url)
+        .unwrap_or(decoded.as_str())
         .split('?')
         .next()
         .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
         .to_string();
-    let path = path.rsplit('/').next().unwrap_or("").to_string();
 
+    // 所有响应带 CORS 头：页面 origin（dev: 127.0.0.1:1430 / prod: tauri.localhost）
+    // 与协议 origin 不同，无 ACAO 的响应（含 404）会被 WebView fetch 的 access control 拒绝
     let err = |code: u16, msg: String| {
         tauri::http::Response::builder()
             .status(code)
+            .header("Access-Control-Allow-Origin", "*")
             .body(msg.into_bytes())
             .unwrap()
     };
@@ -84,7 +90,9 @@ pub fn handle_protocol(
         let mut out = tauri::http::Response::builder()
             .status(st.as_u16())
             .header("Content-Type", &ctype)
-            .header("Accept-Ranges", "bytes");
+            .header("Accept-Ranges", "bytes")
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Access-Control-Allow-Headers", "Range");
         for h in resp.headers() {
             if matches!(h.0.as_str(), "content-range" | "content-length") {
                 out = out.header(h.0.clone(), h.1.clone());

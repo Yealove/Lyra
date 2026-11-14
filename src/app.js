@@ -2557,12 +2557,19 @@ async function mseStart(tid, bvid) {
   voTip.textContent = '缓冲中（下载完成前拖动进度受限于已缓冲区间）';
 }
 
-/// 拉取单轨：bs:// 协议（http://bs.localhost）分段 Range 循环 → 分块入队。
+/// 协议 URL：macOS/Linux 为 bs://localhost/，Windows(WebView2) 为 http://bs.localhost/
+/// （convertFileSrc 会把整个 path 连同 query 编码进路径段，后端无法解析，故手拼）
+const bsUrl = (tid, kind, id) => {
+  const q = `stream?tid=${tid}&kind=${kind}&id=${id}`;
+  return /Windows/i.test(navigator.userAgent) ? `http://bs.localhost/${q}` : `bs://localhost/${q}`;
+};
+
+/// 拉取单轨：bs:// 协议分段 Range 循环 → 分块入队。
 /// 分段 2MB：协议响应为整段字节，Range 控制单次内存；串行 await 天然限并发
 async function mseFetchTrack(tid, kind, quality) {
   const ctl = new AbortController();
   MSE.aborts.push(ctl);
-  const base = convertFileSrc(`/stream?tid=${tid}&kind=${kind}&id=${kind === 'video' ? quality : 0}`, 'bs');
+  const base = bsUrl(tid, kind, kind === 'video' ? quality : 0);
   const CHUNK = 2 * 1024 * 1024;
   try {
     let pos = 0, total = 0;
