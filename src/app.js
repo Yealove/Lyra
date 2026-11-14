@@ -2494,6 +2494,14 @@ async function openVideo(bvid, tid) {
   if (lyrics.classList.contains('open')) toggleLyrics();
   videoWasPlaying = state.src === 'bili' && state.playing;
   invoke('bili_pause').catch(() => {});
+  // 音量显示切到视频独立音量（关闭时恢复音乐音量），气泡/图标一致
+  state._musicVol = state.volume;
+  if (MSE_VIDEO_VOL != null) state.volume = MSE_VIDEO_VOL;
+  // 从歌单行直接点「视频」：同步把音乐上下文切到这首（建队/加载后台进行，
+  // loading 事件立即刷新播放条曲目信息；视频开着时加载完自动静音）
+  if (tid && (state.src !== 'bili' || state.biliNow?.tid !== tid)) {
+    invoke('bili_play_one', { tid }).catch(() => {});
+  }
   videoOverlay.style.display = '';
   // 播放器模式偏好（lyra.videoPlayer：'mse'|'iframe'，默认 mse）
   if (localStorage.getItem('lyra.videoPlayer') === 'iframe') {
@@ -2746,7 +2754,12 @@ function closeVideo() {
   videoOverlay.style.display = 'none';
   mseTeardown();
   videoFrame.src = 'about:blank';
-  // 关闭视频不自动恢复音乐——保持暂停，由用户手动点播放
+  // 关闭视频不自动恢复音乐——保持暂停，由用户手动点播放；音量显示恢复音乐音量
+  if (state._musicVol != null) {
+    state.volume = state._musicVol;
+    state._musicVol = null;
+    updateVolIcon(state.volume);
+  }
   videoWasPlaying = false;
 }
 /// 播放条「看视频」按钮：仅 B 站在线曲有 bvid 时显示
@@ -3003,13 +3016,23 @@ menuRoot.addEventListener('mouseleave', () => {
   const _origClose = closeMenu;
   closeMenu = function () { volPopOpen = false; _origClose(); };
 }
+/// 视频模式（MSE 开着）判定：底部音量控件路由到视频
+const videoCtlActive = () => state.src === 'bili'
+  && videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none';
+
 function setVolVal(pct) {
   state.volume = pct / 100;
   const lab = document.getElementById('volVal');
   if (lab) lab.textContent = pct;
   updateVolIcon(state.volume);
   clearTimeout(volTimer);
-  volTimer = setTimeout(() => invoke(state.src === 'bili' ? 'bili_set_volume' : 'set_volume', { v: state.volume }), 80);
+  volTimer = setTimeout(() => {
+    if (videoCtlActive()) {
+      mseVideo.volume = state.volume; // 视频独立音量（volumechange 记忆）
+    } else {
+      invoke(state.src === 'bili' ? 'bili_set_volume' : 'set_volume', { v: state.volume });
+    }
+  }, 80);
 }
 function toggleMute() {
   if ((state.volume ?? 0.8) > 0.001) {
@@ -3018,7 +3041,11 @@ function toggleMute() {
   } else {
     state.volume = lastVol > 0.001 ? lastVol : 0.8;
   }
-  invoke(state.src === 'bili' ? 'bili_set_volume' : 'set_volume', { v: state.volume });
+  if (videoCtlActive()) {
+    mseVideo.volume = state.volume;
+  } else {
+    invoke(state.src === 'bili' ? 'bili_set_volume' : 'set_volume', { v: state.volume });
+  }
   updateVolIcon(state.volume);
   uiVolPop(); // 刷新气泡内容
 }
