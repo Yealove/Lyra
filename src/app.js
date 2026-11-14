@@ -2541,18 +2541,26 @@ function toggleVideoPlayerMode() {
   }
 }
 
-/// MSE 装载：manifest（清晰度列表）→ 双 SourceBuffer 流式 append
-async function mseStart(tid, bvid) {
+/// MSE 装载：manifest（清晰度列表）→ 双 SourceBuffer 流式 append。
+/// wantQuality：切换清晰度传入；缺省用上次偏好（localStorage）或 480P 起步
+async function mseStart(tid, bvid, wantQuality) {
   mseTeardown();
   const manifest = tid ? await invoke('bili_media_manifest', { tid }) : { videos: [] };
   const videos = manifest.videos || [];
-  // 默认清晰度：优先 480P 起步（有 32 选 32，否则选最低于 64 的，否则最高的）
-  const q = videos.find(v => v.id === 32) || videos.find(v => v.id === 16)
-    || videos.filter(v => v.id <= 64).pop() || videos[0];
+  // 清晰度：显式指定 > 上次偏好 > 480P 起步 > 最低档
+  const pref = +(localStorage.getItem('lyra.videoQuality') || 0);
+  const pick = list => list.find(v => v.id === wantQuality)
+    || list.find(v => v.id === pref)
+    || list.find(v => v.id === 32) || list.find(v => v.id === 16)
+    || list.filter(v => v.id <= 64).pop() || list[0];
+  const q = pick(videos);
   const quality = q ? q.id : 0;
+  if (q) localStorage.setItem('lyra.videoQuality', String(quality));
   const ms = new MediaSource();
   const url = URL.createObjectURL(ms);
   mseVideo.src = url;
+  // 视频音量默认跟随播放器音量（音量 UI 是全局的）
+  mseVideo.volume = Math.min(1, Math.max(0, state.volume ?? 0.8));
   MSE = { ms, sbs: {}, queues: {}, aborts: [], done: {}, tid, bvid, videos, quality, bytes: {}, totals: {}, autoplayTried: false };
   await new Promise((res, rej) => {
     ms.addEventListener('sourceopen', res, { once: true });
@@ -2669,13 +2677,13 @@ function mseBufLabel() {
   voBuf.textContent = parts.join(' · ');
 }
 
-/// 切清晰度：重建（回到开头重载——MSE 简化实现）
+/// 切清晰度：以所选档位重建（恢复播放进度；音频轨随重建）
 async function mseSwitchQuality(id) {
   if (!MSE) return;
   const tid = MSE.tid;
   const t = mseVideo.currentTime;
   mseTeardown();
-  await mseStart(tid, MSE_BVID_CACHE || null);
+  await mseStart(tid, MSE_BVID_CACHE || null, +id);
   if (t > 1) {
     const trySeek = setInterval(() => {
       if (mseVideo.buffered.length && mseVideo.buffered.end(0) > t) {
