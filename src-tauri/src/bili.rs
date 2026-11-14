@@ -338,6 +338,7 @@ fn now() -> i64 {
 }
 
 #[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")] // 前端约定驼形（seasonId）；否则 isSeason 判断永假，同步/订阅按钮不渲染
 pub struct BiliPlaylist {
     pub id: i64,
     pub name: String,
