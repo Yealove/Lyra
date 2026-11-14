@@ -54,7 +54,7 @@
   </div>
   <footer id="playerbar">
     <div id="np" onclick="openTrackDetail()">
-      <div id="npCover" style="cursor:pointer" title="点击展开歌词" onclick="event.stopPropagation();(state.src==='bili' && state.biliNow?.bvid ? openVideo(state.biliNow.bvid, state.biliNow.tid) : toggleLyrics())"></div>
+      <div id="npCover" style="cursor:pointer" title="点击展开歌词" onclick="event.stopPropagation();(state.src==='bili' && state.biliNow?.bvid ? (videoOverlay.style.display==='none' ? openVideo(state.biliNow.bvid, state.biliNow.tid) : closeVideo()) : toggleLyrics())"></div>
       <div class="tt"><div class="t" id="npTitle">—</div><div class="a" id="npArtist"></div></div>
     </div>
     <div id="center">
