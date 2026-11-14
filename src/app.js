@@ -2545,7 +2545,9 @@ function toggleVideoPlayerMode() {
 /// wantQuality：切换清晰度传入；缺省用上次偏好（localStorage）或 480P 起步
 async function mseStart(tid, bvid, wantQuality) {
   mseTeardown();
+  const gen = ++MSE_GEN; // 代际：连点切歌时旧装载的 await 醒来发现代际不符即自弃
   const manifest = tid ? await invoke('bili_media_manifest', { tid }) : { videos: [] };
+  if (gen !== MSE_GEN) return; // 已被更新的一次装载接管
   const videos = manifest.videos || [];
   // 清晰度：显式指定 > 上次偏好 > 480P 起步 > 最低档
   const pref = +(localStorage.getItem('lyra.videoQuality') || 0);
@@ -2567,6 +2569,7 @@ async function mseStart(tid, bvid, wantQuality) {
     ms.addEventListener('error', () => rej('MediaSource 打开失败'), { once: true });
     setTimeout(() => rej('MediaSource 超时'), 5000);
   });
+  if (gen !== MSE_GEN) return; // sourceopen 等待期间被打断（ms 已孤儿）
   // 双轨：video（manifest codecs）+ audio（固定 mp4a）
   const mimes = {
     video: q ? `video/mp4; codecs="${q.codecs}"` : null,
@@ -2704,6 +2707,19 @@ async function mseSwitchQuality(id) {
   }
 }
 let MSE_BVID_CACHE = null;
+
+/// 立即打断当前视频装载/播放：切歌点击瞬间调用（不等新曲 loaded）。
+/// teardown 断流 + 代际号 +1 使在途的 mseStart/fetch 循环自动废弃；
+/// 视频区显示「切换中」，新曲 loaded 事件联动 openVideo 重新装载
+let MSE_GEN = 0;
+function mseInterrupt() {
+  if (videoOverlay.style.display === 'none') return;
+  mseTeardown();
+  MSE_GEN++;
+  voTip.textContent = '⏳ 切换中…';
+  voQualWrap.style.display = 'none';
+  voBuf.textContent = '';
+}
 
 function mseTeardown() {
   if (MSE) {
@@ -3027,11 +3043,19 @@ function seekClk(ev) {
 /// activeSource 分发：播放/暂停/上下曲/音量按当前音源路由（本地 Hi-Fi / B站独立管线）
 function togglePlayMain() { invoke(state.src === 'bili' ? 'bili_toggle_play' : 'toggle_play'); }
 function prevMain() {
-  if (state.src === 'bili') { invoke('bili_prev').catch(e => toast(String(e), 'err')); return; }
+  if (state.src === 'bili') {
+    mseInterrupt(); // 视频装载/播放立即打断（不等新曲 loaded）
+    invoke('bili_prev').catch(e => toast(String(e), 'err'));
+    return;
+  }
   invoke('prev_track');
 }
 function nextMain() {
-  if (state.src === 'bili') { invoke('bili_next').catch(e => toast(String(e), 'err')); return; }
+  if (state.src === 'bili') {
+    mseInterrupt();
+    invoke('bili_next').catch(e => toast(String(e), 'err'));
+    return;
+  }
   invoke('next_track');
 }
 
@@ -3166,7 +3190,10 @@ async function renderBiliQueue() {
   const nowEl = qList.querySelector('.q-item.now');
   if (nowEl) qList.scrollTop = Math.max(0, nowEl.offsetTop - qList.clientHeight / 2 + nowEl.offsetHeight / 2);
 }
-async function biliQueueAt(k) { try { await invoke('bili_queue_jump', { index: k }); } catch (e) { toast(String(e), 'err'); } }
+async function biliQueueAt(k) {
+  mseInterrupt();
+  try { await invoke('bili_queue_jump', { index: k }); } catch (e) { toast(String(e), 'err'); }
+}
 async function playQueueAt(k) { try { await invoke('queue_jump', { index: k }); } catch (e) { toast(String(e), 'err'); } }
 async function removeQueueAt(k) { try { await invoke('queue_remove', { index: k }); renderQueueList(true); } catch (e) { toast(String(e), 'err'); } }
 function toggleWiki() {
