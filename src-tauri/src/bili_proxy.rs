@@ -179,23 +179,28 @@ fn resolve(db_path: &std::path::Path, tid: i64, kind: &str, id: &str) -> Result<
     Ok((urls, mime))
 }
 
-/// 播放器清单：视频轨（清晰度）+ codecs，前端 MSE 构造用
+/// 播放器清单：视频轨（清晰度）+ codecs，前端 MSE 构造用。
+/// async + spawn_blocking：resolve 含网络，同步命令会阻塞主线程
 #[tauri::command]
-pub fn bili_media_manifest(
+pub async fn bili_media_manifest(
     app: tauri::AppHandle,
     tid: i64,
 ) -> Result<serde_json::Value, String> {
-    let db_path = crate::db::db_path(&app);
-    let conn = Connection::open(&db_path).map_err(|e| e.to_string())?;
-    let (bvid, cid): (String, i64) = conn
-        .query_row(
-            "SELECT bvid, cid FROM bili_tracks WHERE id=?1",
-            [tid],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|e| format!("曲目不存在: {e}"))?;
-    let mut client = crate::bili::BiliClient::new()?;
-    client.media_manifest(&bvid, cid)
+    tauri::async_runtime::spawn_blocking(move || {
+        let db_path = crate::db::db_path(&app);
+        let conn = Connection::open(&db_path).map_err(|e| e.to_string())?;
+        let (bvid, cid): (String, i64) = conn
+            .query_row(
+                "SELECT bvid, cid FROM bili_tracks WHERE id=?1",
+                [tid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| format!("曲目不存在: {e}"))?;
+        let mut client = crate::bili::BiliClient::new()?;
+        client.media_manifest(&bvid, cid)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 清晰度 id → 用户可读名

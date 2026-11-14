@@ -1489,24 +1489,28 @@ fn spawn_bili_ticker(app: AppHandle) {
 }
 
 #[tauri::command]
-fn bili_parse_preview(url: String) -> Result<serde_json::Value, String> {
-    let mut client = bili::BiliClient::new()?;
-    match bili::parse_input(&url)? {
-        bili::BiliRef::Season { mid, season_id } => {
-            let meta = client.season_meta_only(mid, season_id)?;
-            Ok(serde_json::json!({
-                "kind": "season", "name": meta.name, "cover": meta.cover,
-                "total": meta.total, "mid": mid, "seasonId": season_id,
-            }))
+async fn bili_parse_preview(url: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut client = bili::BiliClient::new()?;
+        match bili::parse_input(&url)? {
+            bili::BiliRef::Season { mid, season_id } => {
+                let meta = client.season_meta_only(mid, season_id)?;
+                Ok(serde_json::json!({
+                    "kind": "season", "name": meta.name, "cover": meta.cover,
+                    "total": meta.total, "mid": mid, "seasonId": season_id,
+                }))
+            }
+            bili::BiliRef::Video { bvid } => {
+                let v = client.video(&bvid)?;
+                Ok(serde_json::json!({
+                    "kind": "video", "bvid": bvid, "name": v.title,
+                    "cover": v.cover, "duration": v.duration, "upper": v.upper,
+                }))
+            }
         }
-        bili::BiliRef::Video { bvid } => {
-            let v = client.video(&bvid)?;
-            Ok(serde_json::json!({
-                "kind": "video", "bvid": bvid, "name": v.title,
-                "cover": v.cover, "duration": v.duration, "upper": v.upper,
-            }))
-        }
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 导入合集：立即建歌单返回 pid，分页拉取在后台线程（进度走 bili-import-progress）
@@ -1567,14 +1571,18 @@ fn bili_import_season(
 }
 
 #[tauri::command]
-fn bili_add_video(app: AppHandle, url: String, pid: i64) -> Result<serde_json::Value, String> {
-    let bili::BiliRef::Video { bvid } = bili::parse_input(&url)? else {
-        return Err("不是视频链接".into());
-    };
-    let conn = rusqlite::Connection::open(db::db_path(&app)).map_err(|e| e.to_string())?;
-    let mut client = bili::BiliClient::new()?;
-    let (added, tid) = bili::add_video(&conn, &mut client, &bvid, pid)?;
-    Ok(serde_json::json!({ "added": added, "tid": tid }))
+async fn bili_add_video(app: AppHandle, url: String, pid: i64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bili::BiliRef::Video { bvid } = bili::parse_input(&url)? else {
+            return Err("不是视频链接".into());
+        };
+        let conn = rusqlite::Connection::open(db::db_path(&app)).map_err(|e| e.to_string())?;
+        let mut client = bili::BiliClient::new()?;
+        let (added, tid) = bili::add_video(&conn, &mut client, &bvid, pid)?;
+        Ok(serde_json::json!({ "added": added, "tid": tid }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1677,10 +1685,9 @@ fn bili_sync_playlist(app: AppHandle, pid: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn bili_play_tracks(
+async fn bili_play_tracks(
     app: AppHandle,
     player: State<'_, Player>,
-    bp: State<'_, BiliPlayer>,
     pid: i64,
     start: usize,
 ) -> Result<(), String> {
@@ -1695,49 +1702,79 @@ fn bili_play_tracks(
     }
     // 播放互斥：本地管线暂停（保留队列/进度）；音量跟随主播放器
     player.pause();
+    let bp = app.state::<BiliPlayer>();
     bp.st
         .volume
         .store(f32::to_bits(player.volume()), std::sync::atomic::Ordering::Relaxed);
     *bp.queue.lock().unwrap() = ids;
     bp.cur_pid.store(pid, std::sync::atomic::Ordering::Relaxed);
-    bili_load_and_play(&app, &db::db_path(&app), &bp, start as i64)
+    let db = db::db_path(&app);
+    let start = start as i64;
+    tauri::async_runtime::spawn_blocking(move || {
+        let bp = app.state::<BiliPlayer>();
+        bili_load_and_play(&app, &db, &bp, start)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn bili_play_one(
+async fn bili_play_one(
     app: AppHandle,
     player: State<'_, Player>,
-    bp: State<'_, BiliPlayer>,
     tid: i64,
 ) -> Result<(), String> {
     player.pause();
+    let bp = app.state::<BiliPlayer>();
     bp.st
         .volume
         .store(f32::to_bits(player.volume()), std::sync::atomic::Ordering::Relaxed);
     *bp.queue.lock().unwrap() = vec![tid];
-    bili_load_and_play(&app, &db::db_path(&app), &bp, 0)
+    let db = db::db_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let bp = app.state::<BiliPlayer>();
+        bili_load_and_play(&app, &db, &bp, 0)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn bili_toggle_play(app: AppHandle, bp: State<'_, BiliPlayer>) {
-    let loaded = bp.st.loaded.load(std::sync::atomic::Ordering::Relaxed);
-    let ended = bili_audio::check_ended(&bp.st, bp.position_ms());
+async fn bili_toggle_play(app: AppHandle) {
+    let (loaded, ended, playing, has_next, idx, cur_tid) = {
+        let bp = app.state::<BiliPlayer>();
+        (
+            bp.st.loaded.load(std::sync::atomic::Ordering::Relaxed),
+            bili_audio::check_ended(&bp.st, bp.position_ms()),
+            bp.st.playing.load(std::sync::atomic::Ordering::Relaxed),
+            (bp.cur_index.load(std::sync::atomic::Ordering::Relaxed) as usize)
+                < bp.queue.lock().unwrap().len(),
+            bp.cur_index.load(std::sync::atomic::Ordering::Relaxed),
+            bp.st.cur_tid.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    };
     if !loaded || ended {
         // 会话恢复后的懒加载：队列与 cur_index 已恢复（未加载），点播放从当前曲开始
-        let idx = bp.cur_index.load(std::sync::atomic::Ordering::Relaxed);
-        if idx >= 0 && (idx as usize) < bp.queue.lock().unwrap().len() {
-            if let Err(e) = bili_load_and_play(&app, &db::db_path(&app), &bp, idx) {
+        if idx >= 0 && has_next {
+            let db = db::db_path(&app);
+            let r = tauri::async_runtime::spawn_blocking(move || {
+                let bp = app.state::<BiliPlayer>();
+                bili_load_and_play(&app, &db, &bp, idx)
+            })
+            .await;
+            if let Err(e) = r.map_err(|e| e.to_string()).and_then(|r| r) {
                 // 恢复态加载失败必须可见（此前 let _ 吞错表现为无声无提示）
                 eprintln!("[lyra-bili] 恢复加载失败: {e}");
                 let _ = app.emit(
                     "bili-track-error",
-                    serde_json::json!({ "tid": bp.st.cur_tid.load(std::sync::atomic::Ordering::Relaxed), "message": e }),
+                    serde_json::json!({ "tid": cur_tid, "message": e }),
                 );
             }
         }
         return;
     }
-    if bp.st.playing.load(std::sync::atomic::Ordering::Relaxed) {
+    let bp = app.state::<BiliPlayer>();
+    if playing {
         let _ = bp.tx.send(bili_audio::BiliCmd::Pause);
     } else {
         let _ = bp.tx.send(bili_audio::BiliCmd::Resume);
@@ -1860,12 +1897,20 @@ fn bili_queue_list(app: AppHandle, bp: State<'_, BiliPlayer>) -> serde_json::Val
 
 /// 队列面板点击跳播
 #[tauri::command]
-fn bili_queue_jump(app: AppHandle, bp: State<'_, BiliPlayer>, index: i64) -> Result<(), String> {
+async fn bili_queue_jump(app: AppHandle, index: i64) -> Result<(), String> {
+    let bp = app.state::<BiliPlayer>();
     let q = bp.queue.lock().unwrap().clone();
     if index < 0 || index as usize >= q.len() {
         return Ok(());
     }
-    bili_load_and_play(&app, &db::db_path(&app), &bp, index)
+    let _ = bp.tx.send(bili_audio::BiliCmd::Pause);
+    let db = db::db_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let bp = app.state::<BiliPlayer>();
+        bili_load_and_play(&app, &db, &bp, index)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 无条件暂停（视频模式防叠音用；与 toggle 的区别：未加载时无副作用不会误触发加载）
@@ -1967,9 +2012,12 @@ fn clear_bili_cache(app: AppHandle, db: State<'_, Mutex<Db>>) -> Result<serde_js
     Ok(bili::clear_cache(&db.lock().unwrap().0, &app))
 }
 
-/// 手动下一首：越界回队列头（列表循环，与本地默认 repeat 行为一致）
+/// 手动下一首：越界回队列头（列表循环，与本地默认 repeat 行为一致）。
+/// async + spawn_blocking：构造含 2-5s 网络，同步命令会阻塞主线程
+/// （tauri 2 同步命令在主线程执行），导致暂停等所有命令排队卡顿
 #[tauri::command]
-fn bili_next(app: AppHandle, bp: State<'_, BiliPlayer>) -> Result<(), String> {
+async fn bili_next(app: AppHandle) -> Result<(), String> {
+    let bp = app.state::<BiliPlayer>();
     let q = bp.queue.lock().unwrap().clone();
     if q.is_empty() {
         return Ok(());
@@ -1978,12 +2026,19 @@ fn bili_next(app: AppHandle, bp: State<'_, BiliPlayer>) -> Result<(), String> {
     let next = if cur + 1 >= q.len() as i64 { 0 } else { cur + 1 };
     // 立即停当前曲：构造期间（预载未命中时 2-5s 网络）不再出声——消除"点了还在响"的卡感
     let _ = bp.tx.send(bili_audio::BiliCmd::Pause);
-    bili_load_and_play(&app, &db::db_path(&app), &bp, next)
+    let db = db::db_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let bp = app.state::<BiliPlayer>();
+        bili_load_and_play(&app, &db, &bp, next)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 手动上一首：已在第一首时 seek 回开头（常见播放器语义）
 #[tauri::command]
-fn bili_prev(app: AppHandle, bp: State<'_, BiliPlayer>) -> Result<(), String> {
+async fn bili_prev(app: AppHandle) -> Result<(), String> {
+    let bp = app.state::<BiliPlayer>();
     let q = bp.queue.lock().unwrap().clone();
     if q.is_empty() {
         return Ok(());
@@ -1994,7 +2049,13 @@ fn bili_prev(app: AppHandle, bp: State<'_, BiliPlayer>) -> Result<(), String> {
         return Ok(());
     }
     let _ = bp.tx.send(bili_audio::BiliCmd::Pause);
-    bili_load_and_play(&app, &db::db_path(&app), &bp, cur - 1)
+    let db = db::db_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let bp = app.state::<BiliPlayer>();
+        bili_load_and_play(&app, &db, &bp, cur - 1)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
