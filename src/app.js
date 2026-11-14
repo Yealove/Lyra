@@ -2281,7 +2281,8 @@ function vSettings() {
       <div class="td">关闭后隐藏侧栏在线歌单与相关入口、停止在线播放（数据与缓存保留，重新开启即恢复）。订阅追更开关在各个歌单的详情页。</div></div>
       <label class="switch"><input type="checkbox" ${BILI_ON ? 'checked' : ''} onchange="toggleBiliEnabled(this.checked)"><i></i></label></div>
      ${BILI_ON ? `
-     <div class="tgl" style="margin-top:4px"><div><div class="tt">高音质（B 站登录）</div>
+     <div style="margin:8px 0 2px 6px;padding-left:16px;border-left:2px solid var(--line2)">
+     <div class="tgl"><div><div class="tt">高音质（B 站登录）</div>
       <div class="td">未登录上限 192kbps AAC；登录解锁更高档位（Hi-Res FLAC 需大会员）。对之后的播放与缓存生效，已缓存不自动升级。</div></div>
       <label class="switch"><input type="checkbox" ${BILI_HIRES.enabled ? 'checked' : ''} onchange="biliHiresToggle(this.checked)"><i></i></label></div>
      ${BILI_HIRES.enabled ? `
@@ -2295,6 +2296,7 @@ function vSettings() {
      <div class="frow" style="margin-top:8px"><label>音频缓存</label>
       <span class="td">占用 <b>${fmtMB(BILI_CACHE_INFO.usedMb || 0)}</b> · ${BILI_CACHE_INFO.files || 0} 首 · 仅音频不含视频，断网可播</span>
       <button class="btn sm" onclick="clearBiliCache(this)">清理</button></div>
+     </div>
     ` : ''}
      </div>`;
 
