@@ -2355,11 +2355,11 @@ async function loadOnlineView() {
           <span class="ply"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></span>
           <span class="num">${vi + 1}</span><span class="eq"><i></i><i></i><i></i></span>
         </div>
-        <div class="ti"><div class="t">${esc(t.title)}</div></div>
+        <div class="ti"><div class="t">${esc(t.title)}${t.cached ? ' <span class="badge b-clean" title="已缓存音频，断网可播">缓</span>' : ''}</div></div>
         <div class="ar">${esc(t.upper || '—')}</div>
         <div class="ar" style="color:var(--tx2);font-size:12px">${t.pubdate ? fmtDate(t.pubdate) : '—'}</div>
         <div class="du"><span class="dt">${fmt(t.duration)}</span><span class="ops">
-          <button class="icobtn" title="缓存音频（仅音乐，不含视频画面；缓存后断网可播）" onclick="event.stopPropagation();biliCacheTrack(${t.id})">${t.cached ? '✓' : '⤓'}</button>
+          ${t.cached ? '' : `<button class="icobtn" title="缓存音频（仅音乐，不含视频画面；缓存后断网可播）" onclick="event.stopPropagation();biliCacheTrack(${t.id})">⤓</button>`}
           <button class="icobtn" title="在当前歌单隐藏（其他歌单不受影响）" onclick="event.stopPropagation();biliHide(${t.id},true)">隐藏</button>
         </span></div></div>`).join('');
   }
