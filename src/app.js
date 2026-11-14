@@ -2742,7 +2742,7 @@ function closeVideo() {
   videoOverlay.style.display = 'none';
   mseTeardown();
   videoFrame.src = 'about:blank';
-  if (videoWasPlaying && state.src === 'bili') invoke('bili_resume').catch(() => {});
+  // 关闭视频不自动恢复音乐——保持暂停，由用户手动点播放
   videoWasPlaying = false;
 }
 /// 播放条「看视频」按钮：仅 B 站在线曲有 bvid 时显示
@@ -3794,7 +3794,6 @@ async function doRemoveRoot(path, btn) {
         openVideo(state.biliNow.bvid, state.biliNow.tid);
       }
       invoke('bili_pause').catch(() => {});
-      videoWasPlaying = true;
     }
     if (state.view === 'online') loadOnlineView(); // 刷新行高亮
   });
