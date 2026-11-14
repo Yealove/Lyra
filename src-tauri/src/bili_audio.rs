@@ -218,6 +218,9 @@ impl BiliPlayer {
     }
 }
 
+/// sink 实际消费的样本计数（诊断用：播放态但计数不涨 = 解码链断）
+pub static SAMPLES_FED: AtomicU64 = AtomicU64::new(0);
+
 /// 共享 Decoder 的 Source 包装（seek 需要在 Decoder 上调用 try_seek，
 /// 而 decoder 已 move 进 Sink——与 audio.rs SharedDec 同一手法）
 struct SharedDecSrc {
@@ -228,7 +231,11 @@ impl Iterator for SharedDecSrc {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
         let mut g = self.dec.lock().unwrap();
-        g.as_mut()?.next()
+        let s = g.as_mut()?.next();
+        if s.is_some() {
+            SAMPLES_FED.fetch_add(1, Ordering::Relaxed);
+        }
+        s
     }
 }
 
@@ -376,4 +383,55 @@ pub fn probe_file_decodes(p: &std::path::Path) -> bool {
         }
     }
     n >= 1024
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 端到端管线验证（真实音频设备 + 真实缓存文件）：
+    /// Play 后 sink 是否真在消费样本。cargo test real_play -- --ignored --nocapture
+    /// samples_fed>0 且 probe=true：链路通（无声则疑设备/双 stream 层）
+    /// samples_fed=0：SharedDecSrc/Decoder 在 Box<dyn> 下迭代断链（代码 bug）
+    #[test]
+    #[ignore]
+    fn real_play_pipeline_feeds_samples() {
+        let p = std::path::PathBuf::from(env!("HOME"))
+            .join("Library/Application Support/com.lyra.player/bili_cache/BV1rv411j7ad.m4s");
+        println!("file exists = {}", p.is_file());
+        println!("probe_decodes = {}", probe_file_decodes(&p));
+        let bp = BiliPlayer::new().unwrap();
+        let src: Box<dyn ReadSeek> = Box::new(std::io::BufReader::new(
+            std::fs::File::open(&p).expect("打开缓存文件"),
+        ));
+        let _ = bp.tx.send(BiliCmd::Play { src, duration: 241.0, tid: 1 });
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let fed = SAMPLES_FED.load(Ordering::Relaxed);
+        println!("samples_fed = {fed}");
+        println!("st: playing={} loaded={} dur={}ms pos={}ms",
+            bp.st.playing.load(Ordering::Relaxed),
+            bp.st.loaded.load(Ordering::Relaxed),
+            bp.st.cur_duration_ms.load(Ordering::Relaxed),
+            bp.position_ms());
+        bp.stop();
+        assert!(fed > 0, "sink 未消费任何样本：解码链断（时间轴假走的根因）");
+    }
+
+    /// 批量体检全部缓存文件：cargo test real_cache_check -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_cache_check() {
+        let dir = std::path::PathBuf::from(env!("HOME"))
+            .join("Library/Application Support/com.lyra.player/bili_cache");
+        let mut n_ok = 0;
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                let ok = probe_file_decodes(&p);
+                println!("{} = {}", p.file_name().unwrap().to_string_lossy(), if ok { "OK" } else { "BAD" });
+                if ok { n_ok += 1; }
+            }
+        }
+        println!("== {n_ok} 个正常 ==");
+    }
 }
