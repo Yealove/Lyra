@@ -4011,21 +4011,24 @@ async function doRemoveRoot(path, btn) {
   });
   listen('bili-import-progress', e => {
     const { done, total } = e.payload;
-    if (done % 10 === 0 || done === total) toast(`导入中 ${done}/${total}`, 'info');
+    // 正在看该歌单：节流重载列表，曲目边导入边出现（不必等全部完成）
+    if (state.view === 'online' && done % 20 === 0) loadOnlineView();
   });
-  listen('bili-import-done', e => {
+  listen('bili-import-done', async e => {
     const { added, skipped, error } = e.payload;
     if (error) toast(`合集导入失败：${error}`, 'err');
     else toast(`合集导入完成：新增 ${added} 首${skipped ? ` · 跳过 ${skipped} 首（已在歌单）` : ''}`, 'ok');
-    refresh();
+    // 必须先等 refresh 重绘完成再拉详情：refresh 内部的 render 会重建 DOM，
+    // 若与其并发，已加载的曲目/封面会被覆盖回「加载中」
+    await refresh();
     if (state.view === 'online') loadOnlineView();
   });
-  listen('bili-sync-result', e => {
+  listen('bili-sync-result', async e => {
     const { added, error, auto } = e.payload;
     if (error) toast(`同步失败：${error}`, 'err');
     else if (added > 0) toast(`追更 ${added} 首`, 'ok');
-    else if (!auto) toast('已是最新', 'info'); // 自动轮询无更新保持静默
-    refresh();
+    else if (!auto) toast('是最新', 'info'); // 自动轮询无更新保持静默
+    await refresh();
     if (state.view === 'online') loadOnlineView();
   });
   // 缓存完成：更新详情缓存标记并局部重绘（进度事件量大不做 UI，下载快）
