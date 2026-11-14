@@ -166,6 +166,9 @@ pub struct BiliShared {
     pub seek_reload_ms: AtomicU64,
     /// 本曲是否已尝试过重载恢复（同一曲只试一次，防"重载→seek→再 panic"死循环）
     pub seek_reload_tried: AtomicBool,
+    /// seek 重建保护窗口（Unix ms）：窗口内 check_ended 不判播完——
+    /// 重建解码器需 0.5-1.5s，期间旧 sink 位置可能逼近末尾被误判成"播完"切歌
+    pub seek_guard_ms: AtomicU64,
 }
 
 impl BiliShared {
@@ -182,6 +185,7 @@ impl BiliShared {
             load_error: Mutex::new(None),
             seek_reload_ms: AtomicU64::new(u64::MAX),
             seek_reload_tried: AtomicBool::new(false),
+            seek_guard_ms: AtomicU64::new(0),
         }
     }
 }
@@ -409,6 +413,14 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
 /// 或解码耗尽时 SharedDecSrc.next() 返回 None 导致 sink 排空——
 /// 用 position >= duration 且 playing 判定 ended（500ms 粒度足够）
 pub fn check_ended(st: &BiliShared, pos_ms: u64) -> bool {
+    // seek 重建保护窗口内不判播完（重建 0.5-1.5s，期间旧 sink 位置可能逼近末尾）
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    if now_ms < st.seek_guard_ms.load(Ordering::Relaxed) {
+        return false;
+    }
     let dur = st.cur_duration_ms.load(Ordering::Relaxed);
     st.playing.load(Ordering::Relaxed)
         && st.loaded.load(Ordering::Relaxed)

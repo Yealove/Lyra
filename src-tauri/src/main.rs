@@ -2157,8 +2157,20 @@ async fn bili_seek(app: AppHandle, ms: u64) -> Result<(), String> {
     if tid < 0 {
         return Ok(());
     }
-    // 与音频线程一致的钳制规则（留 300ms 尾保护）
-    let ms = if dur > 0 { ms.min(dur.saturating_sub(300)) } else { ms.min(600_000) };
+    // 尾保护留 2 秒：check_ended 在 pos >= dur-600 时判定自然播完并推进下一曲，
+    // 拖到时间轴最右端若落进该区间会被误判成"播完"→ 直接切歌
+    let ms = if dur > 0 { ms.min(dur.saturating_sub(2000)) } else { ms.min(600_000) };
+    // 重建保护窗口：从发起 seek 到新 sink 落位全程不判播完（3s 覆盖重建耗时）
+    {
+        let bp = app.state::<BiliPlayer>();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        bp.st
+            .seek_guard_ms
+            .store(now_ms + 3000, std::sync::atomic::Ordering::Relaxed);
+    }
     let db = db::db_path(&app);
     tauri::async_runtime::spawn_blocking(move || {
         // 优先复用当前流 URL（省 resolve 网络）；否则完整构造（含缓存命中判断）
@@ -2172,13 +2184,17 @@ async fn bili_seek(app: AppHandle, ms: u64) -> Result<(), String> {
         }
         let (mut dec, duration, _title) = match dec {
             Some(d) => {
+                // 时长取 DB；查不到时用共享态现值兜底（置 0 会让进度条失效）
+                let bp0 = app.state::<BiliPlayer>();
+                let prev_dur = bp0.st.cur_duration_ms.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
                 let duration: f64 = rusqlite::Connection::open(&db)
                     .ok()
                     .and_then(|c| {
                         c.query_row("SELECT duration FROM bili_tracks WHERE id=?1", [tid], |r| r.get(0))
                             .ok()
                     })
-                    .unwrap_or(0.0);
+                    .filter(|d: &f64| *d > 0.0)
+                    .unwrap_or(prev_dur);
                 (d, duration, String::new())
             }
             None => bili_build_decoder(&app, &db, tid)?,
