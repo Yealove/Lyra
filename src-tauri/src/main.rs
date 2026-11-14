@@ -1561,6 +1561,33 @@ fn bili_stop(bp: State<'_, BiliPlayer>) {
     bp.stop();
 }
 
+/// 手动下一首：越界回队列头（列表循环，与本地默认 repeat 行为一致）
+#[tauri::command]
+fn bili_next(app: AppHandle, bp: State<'_, BiliPlayer>) -> Result<(), String> {
+    let q = bp.queue.lock().unwrap().clone();
+    if q.is_empty() {
+        return Ok(());
+    }
+    let cur = bp.cur_index.load(std::sync::atomic::Ordering::Relaxed);
+    let next = if cur + 1 >= q.len() as i64 { 0 } else { cur + 1 };
+    bili_load_and_play(&app, &db::db_path(&app), &bp, next)
+}
+
+/// 手动上一首：已在第一首时 seek 回开头（常见播放器语义）
+#[tauri::command]
+fn bili_prev(app: AppHandle, bp: State<'_, BiliPlayer>) -> Result<(), String> {
+    let q = bp.queue.lock().unwrap().clone();
+    if q.is_empty() {
+        return Ok(());
+    }
+    let cur = bp.cur_index.load(std::sync::atomic::Ordering::Relaxed);
+    if cur <= 0 {
+        let _ = bp.tx.send(bili_audio::BiliCmd::Seek(0));
+        return Ok(());
+    }
+    bili_load_and_play(&app, &db::db_path(&app), &bp, cur - 1)
+}
+
 #[tauri::command]
 fn bili_seek(bp: State<'_, BiliPlayer>, ms: u64) {
     let _ = bp.tx.send(bili_audio::BiliCmd::Seek(ms));
@@ -3842,6 +3869,8 @@ fn main() {
             bili_play_one,
             bili_toggle_play,
             bili_stop,
+            bili_next,
+            bili_prev,
             bili_seek,
             bili_set_volume,
         ])

@@ -2634,11 +2634,11 @@ function seekClk(ev) {
 /// activeSource 分发：播放/暂停/上下曲/音量按当前音源路由（本地 Hi-Fi / B站独立管线）
 function togglePlayMain() { invoke(state.src === 'bili' ? 'bili_toggle_play' : 'toggle_play'); }
 function prevMain() {
-  if (state.src === 'bili') { toast('在线播放暂不支持手动切歌（自动连播）', 'info'); return; }
+  if (state.src === 'bili') { invoke('bili_prev').catch(e => toast(String(e), 'err')); return; }
   invoke('prev_track');
 }
 function nextMain() {
-  if (state.src === 'bili') { toast('在线播放暂不支持手动切歌（自动连播）', 'info'); return; }
+  if (state.src === 'bili') { invoke('bili_next').catch(e => toast(String(e), 'err')); return; }
   invoke('next_track');
 }
 
