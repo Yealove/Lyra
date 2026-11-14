@@ -241,7 +241,7 @@ struct SharedDecSrc {
 impl Iterator for SharedDecSrc {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
-        let mut g = self.dec.lock().unwrap();
+        let mut g = self.dec.lock().unwrap_or_else(|p| p.into_inner());
         let s = g.as_mut()?.next();
         if s.is_some() {
             SAMPLES_FED.fetch_add(1, Ordering::Relaxed);
@@ -252,16 +252,16 @@ impl Iterator for SharedDecSrc {
 
 impl Source for SharedDecSrc {
     fn current_frame_len(&self) -> Option<usize> {
-        self.dec.lock().unwrap().as_ref().and_then(|d| d.current_frame_len())
+        self.dec.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|d| d.current_frame_len())
     }
     fn channels(&self) -> u16 {
-        self.dec.lock().unwrap().as_ref().map(|d| d.channels()).unwrap_or(2)
+        self.dec.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|d| d.channels()).unwrap_or(2)
     }
     fn sample_rate(&self) -> u32 {
-        self.dec.lock().unwrap().as_ref().map(|d| d.sample_rate()).unwrap_or(44100)
+        self.dec.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|d| d.sample_rate()).unwrap_or(44100)
     }
     fn total_duration(&self) -> Option<std::time::Duration> {
-        self.dec.lock().unwrap().as_ref().and_then(|d| d.total_duration())
+        self.dec.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|d| d.total_duration())
     }
 }
 
@@ -324,9 +324,25 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
                 st.playing.store(true, Ordering::Relaxed);
             }
             BiliCmd::Seek(ms) => {
+                // 非法时间长会让 symphonia 内部 Time::new panic 炸掉整个音频线程
+                // （此前点时间轴 → panic → 无声且切歌失效）。钳制到有效区间 + 兜底
+                // catch_unwind：单次 seek 异常只丢这一次操作，线程不死
+                let dur = st.cur_duration_ms.load(Ordering::Relaxed);
+                let ms = if dur > 0 {
+                    ms.min(dur)
+                } else {
+                    ms.min(600_000) // 时长未知时上限 10 分钟兜底
+                };
                 if let Some(d) = &dec {
-                    if let Some(g) = d.lock().unwrap().as_mut() {
-                        let _ = g.try_seek(std::time::Duration::from_millis(ms));
+                    if let Some(g) = d.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            g.try_seek(std::time::Duration::from_millis(ms))
+                        }));
+                        match r {
+                            Ok(Ok(())) => {}
+                            Ok(Err(_)) => { /* 流不支持 seek，保持原位 */ }
+                            Err(_) => eprintln!("[lyra-bili] seek 内部异常已拦截（音频线程存活）"),
+                        }
                     }
                 }
                 st.pos_base_ms.store(ms, Ordering::Relaxed);

@@ -3072,15 +3072,18 @@ function toggleMute() {
   uiVolPop(); // 刷新气泡内容
 }
 function seekClk(ev) {
-  if (!state.dur) return;
+  if (!state.dur || !Number.isFinite(state.dur)) return; // 时长异常（NaN/Infinity）不发出 seek
   const r = ev.currentTarget.getBoundingClientRect();
   const sec = state.dur * Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+  if (!Number.isFinite(sec)) return;
   if (state.src === 'bili') {
     if (videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none') {
       try { mseVideo.currentTime = sec; } catch { /* 未缓冲区间由视频自行处理 */ }
       return;
     }
-    invoke('bili_seek', { ms: Math.round(sec * 1000) });
+    // 钳制到 [0, 时长]：非法时间长会让解码器内部 panic
+    const ms = Math.min(Math.max(0, Math.round(sec * 1000)), Math.round(state.dur * 1000));
+    invoke('bili_seek', { ms });
     return;
   }
   invoke('seek', { sec });
