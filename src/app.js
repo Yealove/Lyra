@@ -2599,7 +2599,6 @@ async function mseStart(tid, bvid, wantQuality) {
     voQualWrap.style.display = '';
   }
   voFallbackBtn.textContent = '官方播放器 ↗';
-  voTip.textContent = '缓冲中（下载完成前拖动进度受限于已缓冲区间）';
 }
 
 /// 协议 URL：macOS/Linux 为 bs://localhost/，Windows(WebView2) 为 http://bs.localhost/
@@ -2675,7 +2674,6 @@ function mseMaybeEnd() {
   const all = Object.keys(m.sbs).every(k => m.done[k] && m.queues[k].length === 0);
   if (all && m.ms.readyState === 'open') {
     try { m.ms.endOfStream(); } catch { /* 忽略 */ }
-    voTip.textContent = '缓冲完成，可任意拖动进度';
     voBuf.textContent = '';
   }
 }
