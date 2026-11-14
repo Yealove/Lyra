@@ -2694,7 +2694,10 @@ function mseMaybeEnd() {
   const all = Object.keys(m.sbs).every(k => m.done[k] && m.queues[k].length === 0);
   if (all && m.ms.readyState === 'open') {
     try { m.ms.endOfStream(); } catch { /* 忽略 */ }
-    voBuf.textContent = '';
+    // 加载完成后保留双轨体积显示（总量），不隐藏
+    voBuf.textContent = Object.keys(m.bytes)
+      .map(k => `${k === 'video' ? '视频' : '音频'} ${fmtMBs(m.bytes[k])}`)
+      .join(' · ');
   }
 }
 
