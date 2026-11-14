@@ -29,6 +29,8 @@ const trackById = id => L.tracks.find(t => t.id === id);
 // 本地歌手图路径（"local:" 前缀）转 asset 协议
 const artistImgSrc = u => u && u.startsWith('local:') ? convertFileSrc(u.slice(6)) : u;
 const fmt = s => { s = Math.max(0, Math.round(s || 0)); return (s / 60 | 0) + ':' + String(s % 60).padStart(2, '0'); };
+// Unix 秒 → YYYY-MM-DD（本地时区）
+const fmtDate = ts => { const d = new Date(ts * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const hue = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
 const cstyle = t => `background:linear-gradient(135deg,hsl(${hue(t)} 46% 34%),hsl(${(hue(t) + 55) % 360} 52% 17%))`;
@@ -2312,11 +2314,12 @@ async function loadOnlineView() {
   if (!tracks.length) {
     el.innerHTML = '<div class="empty">歌单为空<br><span class="muted">点上方「添加视频/合集」，粘贴 B 站链接</span></div>';
   } else {
-    el.innerHTML = `<div class="tlist-h"><span>#</span><span>标题</span><span>UP 主</span><span>时长</span></div>` + tracks.map((t, i) => `
+    el.innerHTML = `<div class="tlist-h"><span>#</span><span>标题</span><span>UP 主</span><span>日期</span><span>时长</span></div>` + tracks.map((t, i) => `
       <div class="trk ${state.src === 'bili' && state.biliNow?.tid === t.id ? 'playing' : ''}" onclick="playBiliAt(${i})" title="点击播放（在线流）">
         <div class="no"><span class="num">${i + 1}</span></div>
         <div class="ti"><div class="t">${esc(t.title)}</div></div>
         <div class="ar">${esc(t.upper || '—')}</div>
+        <div class="ar" style="color:var(--tx2);font-size:12px">${t.pubdate ? fmtDate(t.pubdate) : '—'}</div>
         <div class="du"><span class="dt">${fmt(t.duration)}</span><span class="ops">
           <button class="icobtn" title="在当前歌单隐藏（其他歌单不受影响）" onclick="event.stopPropagation();biliHide(${t.id},true)">隐藏</button>
         </span></div></div>`).join('');
@@ -3219,6 +3222,9 @@ async function doRemoveRoot(path, btn) {
       // 侧栏进度条已移除，扫描进度静默（完成时 scan-done 事件有 toast）
     });
     await listen('playback-position', e => {
+      // 双管线互斥：本地 ticker 恒发事件（暂停也发），B 站播放时必须忽略，
+      // 否则两路事件交替改写 state.t/dur → 时间轴来回跳变闪烁
+      if (state.src !== 'local') return;
       const p = e.payload;
       state.playing = p.playing; state.t = p.position; state.dur = p.duration;
       state.shuffle = p.shuffle; state.queueIndex = p.queue_index;
