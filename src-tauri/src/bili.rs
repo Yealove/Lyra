@@ -729,6 +729,26 @@ pub fn hide_track(conn: &Connection, tid: i64, hidden: bool) -> Result<(), Strin
     Ok(())
 }
 
+/// 绑定合集来源（历史歌单补标记）：写 mid/season_id 并开启订阅
+pub fn bind_season_source(conn: &Connection, pid: i64, mid: i64, season_id: i64) -> Result<(), String> {
+    conn.execute(
+        "UPDATE bili_playlists SET mid=?1, season_id=?2, subscribed=1, updated_at=?3 WHERE id=?4",
+        rusqlite::params![mid, season_id, now(), pid],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 绑定视频来源（分P/单视频歌单补标记）：写 src_bvid 并开启订阅
+pub fn bind_video_source(conn: &Connection, pid: i64, bvid: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE bili_playlists SET src_bvid=?1, subscribed=1, updated_at=?2 WHERE id=?3",
+        rusqlite::params![bvid, now(), pid],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn set_subscribed(conn: &Connection, pid: i64, on: bool) -> Result<(), String> {
     let n = conn
         .execute(

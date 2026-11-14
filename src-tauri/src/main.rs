@@ -1679,6 +1679,28 @@ fn bili_hidden_tracks(db: State<'_, Mutex<Db>>, pid: i64) -> Vec<bili::BiliTrack
     bili::hidden_tracks(&db.lock().unwrap().0, pid)
 }
 
+/// 绑定来源（历史歌单未记录来源时的补救）：粘合集/视频链接写入并开启订阅
+#[tauri::command]
+async fn bili_bind_source(app: AppHandle, pid: i64, url: String) -> Result<serde_json::Value, String> {
+    let r = bili::parse_input(&url)?;
+    let db = db::db_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = rusqlite::Connection::open(&db).map_err(|e| e.to_string())?;
+        match r {
+            bili::BiliRef::Season { mid, season_id } => {
+                bili::bind_season_source(&conn, pid, mid, season_id)?;
+                Ok(serde_json::json!({ "kind": "season" }))
+            }
+            bili::BiliRef::Video { bvid } => {
+                bili::bind_video_source(&conn, pid, &bvid)?;
+                Ok(serde_json::json!({ "kind": "video" }))
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn bili_set_subscribed(db: State<'_, Mutex<Db>>, pid: i64, on: bool) -> Result<(), String> {
     bili::set_subscribed(&db.lock().unwrap().0, pid, on)
@@ -4561,6 +4583,7 @@ fn main() {
             bili_remove_track,
             bili_hide_track,
             bili_hidden_tracks,
+            bili_bind_source,
             bili_set_subscribed,
             bili_sync_playlist,
             bili_play_tracks,

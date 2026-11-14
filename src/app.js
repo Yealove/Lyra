@@ -2417,7 +2417,8 @@ function vOnline() {
       <button class="btn" onclick="uiBiliAdd(${p.id})">＋ 添加视频/合集</button>
       <button class="btn" onclick="biliCacheAll(${p.id})" title="缓存全部音频（仅音乐，不含视频画面）">⤓ 缓存全部</button>
       ${hasSource ? `<button class="btn" onclick="biliSyncNow(${p.id})">⟳ 立即同步</button>
-      <button class="btn" onclick="biliToggleSub(${p.id},${p.subscribed ? 'false' : 'true'})" title="${isSeason ? '合集更新时自动追更' : '该视频新增分 P 时自动加入歌单'}">${p.subscribed ? '取消订阅' : '订阅追更'}</button>` : ''}
+      <button class="btn" onclick="biliToggleSub(${p.id},${p.subscribed ? 'false' : 'true'})" title="${isSeason ? '合集更新时自动追更' : '该视频新增分 P 时自动加入歌单'}">${p.subscribed ? '取消订阅' : '订阅追更'}</button>`
+      : `<button class="btn" onclick="uiBindSource(${p.id})" title="该歌单为历史数据，未记录来源。绑定合集/视频链接后可订阅追更">绑定来源</button>`}
     </div></div></div>
   <div class="bili-tips">在线歌单曲目不进入专辑、艺术家、曲目库，与本地上传的音乐完全隔离。来源音质上限 192kbps AAC（B 站未登录档位）。</div>
   <div class="tlist" id="biliTracks"><div class="empty">加载中…</div></div>
@@ -2839,6 +2840,30 @@ async function playBiliAt(idx) {
     // 单击行 = 以当前歌单为队列从该曲播放（队列在 rust 侧重建）
     await invoke('bili_play_tracks', { pid: state.biliPid, start: idx });
     state.src = 'bili';
+  } catch (e) { toast(String(e), 'err'); }
+}
+
+/// 历史歌单绑定来源：粘合集/视频链接后写入 mid/season_id 或 src_bvid 并开启订阅
+function uiBindSource(pid) {
+  modal('绑定歌单来源',
+    `<p class="desc" style="line-height:1.7">该歌单创建于早期版本，未记录来源，因此无法订阅追更。<br>
+      粘贴它的来源链接（合集地址或分 P 视频地址）即可开启订阅——之后合集/视频更新时会自动追更。</p>
+     <div class="field" style="margin-top:12px"><label>来源链接</label>
+       <input id="mBindUrl" placeholder="合集：space.bilibili.com/…/lists/…&#10;视频：www.bilibili.com/video/BV…"></div>`,
+    `<span style="flex:1"></span><button class="btn" onclick="closeModal()">取消</button>
+     <button class="btn pri" onclick="okBindSource(${pid})">绑定</button>`);
+  setTimeout(() => document.getElementById('mBindUrl')?.focus(), 50);
+}
+async function okBindSource(pid) {
+  const url = document.getElementById('mBindUrl')?.value.trim();
+  if (!url) return;
+  try {
+    const r = await invoke('bili_bind_source', { pid, url });
+    closeModal();
+    toast(r.kind === 'season' ? '已绑定合集来源，正在同步…' : '已绑定视频来源，正在同步…', 'ok');
+    await refresh();
+    if (state.view === 'online') loadOnlineView();
+    invoke('bili_sync_playlist', { pid }).catch(() => {});
   } catch (e) { toast(String(e), 'err'); }
 }
 
