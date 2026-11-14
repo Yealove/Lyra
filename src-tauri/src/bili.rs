@@ -408,6 +408,10 @@ pub struct BiliTrack {
 }
 
 pub fn list_playlists(conn: &Connection) -> Vec<BiliPlaylist> {
+    // 功能总开关关闭时返回空（侧栏隐藏入口；数据不动）
+    if !crate::bili_feature_on() {
+        return Vec::new();
+    }
     conn.prepare(
         "SELECT p.id, p.name, p.cover, p.season_id, p.subscribed, p.has_new, COUNT(t.id)
          FROM bili_playlists p

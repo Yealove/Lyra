@@ -1300,9 +1300,9 @@ fn spawn_bili_subscriber(app: AppHandle) {
             let mut fail_rounds = 0u32;
             std::thread::sleep(std::time::Duration::from_secs(30));
             loop {
-                // 设置开关（每次轮询前读，改配置即生效）
+                // 设置开关（每次轮询前读，改配置即生效）；功能总开关关闭时不轮询
                 let auto_on = read_cfg(&app)["bili_auto_sync"].as_bool().unwrap_or(true);
-                if auto_on {
+                if auto_on && bili_feature_on() {
                     let pids: Vec<i64> = rusqlite::Connection::open(&db_path)
                         .ok()
                         .and_then(|c| {
@@ -1716,18 +1716,25 @@ fn bili_restore(
     Ok(())
 }
 
-/// 自动追更开关（订阅合集轮询；后端轮询每轮读 config 即时生效）
-#[tauri::command]
-fn get_bili_auto_sync(app: AppHandle) -> bool {
-    read_cfg(&app)["bili_auto_sync"].as_bool().unwrap_or(true)
+/// 在线歌单功能总开关（进程内缓存，设置命令/store 刷新）
+static BILI_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn bili_feature_on() -> bool {
+    BILI_ON.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[tauri::command]
-fn set_bili_auto_sync(app: AppHandle, on: bool) -> Result<(), String> {
+fn get_bili_enabled(_app: AppHandle) -> bool {
+    bili_feature_on()
+}
+
+#[tauri::command]
+fn set_bili_enabled(app: AppHandle, on: bool) -> Result<(), String> {
     let mut cfg = read_cfg(&app);
-    cfg["bili_auto_sync"] = serde_json::json!(on);
+    cfg["bili_enabled"] = serde_json::json!(on);
     let p = db::db_path(&app).with_file_name("config.json");
     std::fs::write(&p, cfg.to_string()).map_err(|e| format!("写入配置失败: {e}"))?;
+    BILI_ON.store(on, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 
@@ -3843,8 +3850,10 @@ fn main() {
             app.manage(Mutex::new(Db(conn)));
             let player = Player::new().expect("启动音频线程失败");
             player.set_volume(0.8);
-            // B 站登录态（高音质）：启动时从 config 加载 SESSDATA
-            bili::set_sessdata(read_cfg(app.handle())["bili_sessdata"].as_str().unwrap_or(""));
+            // B 站登录态（高音质）：启动时从 config 加载 SESSDATA；功能总开关同步加载
+            let cfg0 = read_cfg(app.handle());
+            bili::set_sessdata(cfg0["bili_sessdata"].as_str().unwrap_or(""));
+            BILI_ON.store(cfg0["bili_enabled"].as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
             // B 站音乐模式独立管线（与本地管线物理隔离；音量跟随主播放器初值）
             let bp = bili_audio::BiliPlayer::new().expect("启动 B 站音频线程失败");
             bp.st.volume.store(
@@ -4250,8 +4259,8 @@ fn main() {
             bili_queue_jump,
             get_bili_hires,
             set_bili_hires,
-            get_bili_auto_sync,
-            set_bili_auto_sync,
+            get_bili_enabled,
+            set_bili_enabled,
             bili_stop,
             bili_next,
             bili_prev,

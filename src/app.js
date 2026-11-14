@@ -191,7 +191,7 @@ function render() {
     if (keepScroll != null) { const b = document.getElementById('setBody'); if (b) b.scrollTop = keepScroll; }
     bindSetSpy();
     // 已隐藏列表默认折叠：仅展开过才加载（首次展开在 toggleHiddenList 里触发）
-    requestAnimationFrame(() => { loadAutoBk(); loadBiliCacheInfo(); loadBiliHires(); loadBiliAutoSync(); if (hiddenOpen) loadHidden(); });
+    requestAnimationFrame(() => { loadAutoBk(); loadBiliCacheInfo(); loadBiliHires(); loadBiliOn(); if (hiddenOpen) loadHidden(); });
   }
   // 视图切换回到顶部（保留滚动位置会"落"在中部）
   const mainEl = document.getElementById('main');
@@ -1265,7 +1265,7 @@ applyTheme();
 function uiNewPlaylist() {
   modal('新建歌单', `<div class="field"><label>歌单名称</label><input id="mName" placeholder="例如：深夜驾驶" onkeydown="if(event.key==='Enter')okNewPl()"></div>
     <label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px;cursor:pointer"><input type="checkbox" id="mIsBili">作为在线歌单（B 站来源，粘贴链接添加内容）</label>`,
-    `<button class="btn" onclick="closeModal();importM3U()">↧ 导入 M3U/M3U8</button><button class="btn" onclick="closeModal();uiBiliAdd()">▶ B站链接</button><span style="flex:1"></span><button class="btn" onclick="closeModal()">取消</button><button class="btn pri" onclick="okNewPl()">创建</button>`);
+    `<button class="btn" onclick="closeModal();importM3U()">↧ 导入 M3U/M3U8</button>${BILI_ON ? `<button class="btn" onclick="closeModal();uiBiliAdd()">▶ B站链接</button>` : ''}<span style="flex:1"></span><button class="btn" onclick="closeModal()">取消</button><button class="btn pri" onclick="okNewPl()">创建</button>`);
   setTimeout(() => mName.focus(), 40);
 }
 async function okNewPl() {
@@ -1620,20 +1620,23 @@ const fmtMB = mb => mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB';
 const CACHE_OPTS = [512, 1024, 2048, 4096, 8192, 0];
 let BILI_CACHE_INFO = { usedMb: 0, files: 0 };
 let BILI_HIRES = { enabled: false, sessdata: '' };
-let BILI_AUTOSYNC = true;
-async function loadBiliAutoSync() {
+let BILI_ON = true;
+async function loadBiliOn() {
   try {
-    const v = await invoke('get_bili_auto_sync');
-    const changed = v !== BILI_AUTOSYNC;
-    BILI_AUTOSYNC = v;
+    const v = await invoke('get_bili_enabled');
+    const changed = v !== BILI_ON;
+    BILI_ON = v;
     if (changed && state.view === 'settings') render();
   } catch { /* 静默 */ }
 }
-async function toggleBiliAutoSync(on) {
+/// 功能总开关：关闭时停在线播放并隐藏侧栏（数据与缓存保留）
+async function toggleBiliEnabled(on) {
   try {
-    await invoke('set_bili_auto_sync', { on });
-    BILI_AUTOSYNC = on;
-    toast(on ? '自动追更已开启' : '自动追更已关闭（手动同步仍可用）', 'ok');
+    await invoke('set_bili_enabled', { on });
+    BILI_ON = on;
+    if (!on && state.src === 'bili') { await invoke('bili_stop'); state.src = 'local'; }
+    toast(on ? '在线歌单已开启' : '在线歌单已关闭（数据与缓存保留）', 'ok');
+    refresh();
   } catch (e) { toast(String(e), 'err'); }
 }
 // 数据签名：render → rAF → load → render 的闭环靠"无变化不重绘"打断，
@@ -2275,14 +2278,13 @@ function vSettings() {
      <div class="tgl"><div><div class="tt">后台播放</div>
       <div class="td">开启后关闭窗口最小化到后台继续播放（托盘菜单 / 媒体键可控，点 Dock 图标恢复窗口）；关闭则关窗即退出。</div></div>
       <label class="switch"><input type="checkbox" ${BGPLAY ? 'checked' : ''} onchange="toggleBgPlay(this.checked)"><i></i></label></div>
+     <div class="tgl"><div><div class="tt">在线歌单（B 站）</div>
+      <div class="td">关闭后隐藏侧栏在线歌单与相关入口、停止在线播放（数据与缓存保留，重新开启即恢复）。订阅追更开关在各个歌单的详情页。</div></div>
+      <label class="switch"><input type="checkbox" ${BILI_ON ? 'checked' : ''} onchange="toggleBiliEnabled(this.checked)"><i></i></label></div>
      </div>`;
 
-  /* ---- 在线歌单（B站）：自动追更 / 缓存 / 高音质 ---- */
+  /* ---- 在线歌单（B站）：缓存 / 高音质（订阅开关在各歌单详情页） ---- */
   const secOnline = `
-    <div class="set-card"><h3>订阅追更</h3>
-     <div class="tgl"><div><div class="tt">自动追更订阅的合集</div>
-      <div class="td">启动 30 秒后检查订阅合集的新视频，之后每 6 小时一轮；有更新时侧栏歌单显示 NEW 角标。关闭后仍可在歌单详情页手动「立即同步」。</div></div>
-      <label class="switch"><input type="checkbox" ${BILI_AUTOSYNC ? 'checked' : ''} onchange="toggleBiliAutoSync(this.checked)"><i></i></label></div></div>
     <div class="set-card"><h3>音频缓存</h3>
      <p class="desc">缓存后断网可播、二刷零流量。缓存<b>仅保存音频（不保存视频画面）</b>；文件不受本地曲库扫描影响。</p>
      <div class="frow"><span>当前占用 <b>${fmtMB(BILI_CACHE_INFO.usedMb || 0)}</b> · ${BILI_CACHE_INFO.files || 0} 首</span>
