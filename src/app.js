@@ -3081,10 +3081,10 @@ function seekClk(ev) {
       try { mseVideo.currentTime = sec; } catch { /* 未缓冲区间由视频自行处理 */ }
       return;
     }
-    // 钳制到 [0, 时长]：非法时间长会让解码器内部 panic
-    const ms = Math.min(Math.max(0, Math.round(sec * 1000)), Math.round(state.dur * 1000));
-    console.log('[seek] 在线 seek', { dur: state.dur, sec, ms, src: state.src });
-    invoke('bili_seek', { ms });
+    // 在线音乐 seek 暂不支持：测试证明 symphonia 层定位精确，但经
+    // rodio Decoder/Sink 封装后对 B 站 fMP4 不落地（返回成功声音不动），
+    // 重建解码器方案仍有位置错位问题。禁用拖动保证播放稳定
+    toast('在线播放暂不支持拖动进度（本地曲目/视频可拖）', 'info');
     return;
   }
   invoke('seek', { sec });
