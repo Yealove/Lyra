@@ -1398,7 +1398,7 @@ fn spawn_bili_subscriber(app: AppHandle) {
                     let pids: Vec<i64> = rusqlite::Connection::open(&db_path)
                         .ok()
                         .and_then(|c| {
-                            c.prepare("SELECT id FROM bili_playlists WHERE subscribed=1 AND season_id IS NOT NULL")
+                            c.prepare("SELECT id FROM bili_playlists WHERE subscribed=1 AND (season_id IS NOT NULL OR (src_bvid IS NOT NULL AND src_bvid<>''))")
                                 .and_then(|mut s| {
                                     s.query_map([], |r| r.get(0))
                                         .map(|rows| rows.filter_map(|x| x.ok()).collect())

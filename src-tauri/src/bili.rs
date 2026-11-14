@@ -554,6 +554,8 @@ pub struct BiliPlaylist {
     pub name: String,
     pub cover: Option<String>,
     pub season_id: Option<i64>,
+    /// 分 P / 单视频来源的 bvid（无合集 season_id 时可订阅该视频的新增 P）
+    pub src_bvid: Option<String>,
     pub subscribed: bool,
     /// 追更角标：订阅同步发现新视频置位，打开详情页清零
     pub has_new: bool,
@@ -581,7 +583,7 @@ pub fn list_playlists(conn: &Connection) -> Vec<BiliPlaylist> {
         return Vec::new();
     }
     conn.prepare(
-        "SELECT p.id, p.name, p.cover, p.season_id, p.subscribed, p.has_new, COUNT(t.id)
+        "SELECT p.id, p.name, p.cover, p.season_id, p.src_bvid, p.subscribed, p.has_new, COUNT(t.id)
          FROM bili_playlists p
          LEFT JOIN bili_tracks t ON t.playlist_id=p.id AND t.hidden=0
          GROUP BY p.id ORDER BY p.created_at",
@@ -593,9 +595,10 @@ pub fn list_playlists(conn: &Connection) -> Vec<BiliPlaylist> {
                 name: r.get(1)?,
                 cover: r.get(2)?,
                 season_id: r.get(3)?,
-                subscribed: r.get::<_, i64>(4)? != 0,
-                has_new: r.get::<_, i64>(5)? != 0,
-                count: r.get(6)?,
+                src_bvid: r.get(4)?,
+                subscribed: r.get::<_, i64>(5)? != 0,
+                has_new: r.get::<_, i64>(6)? != 0,
+                count: r.get(7)?,
             })
         })
         .map(|rows| rows.filter_map(|x| x.ok()).collect())
@@ -612,7 +615,7 @@ pub fn clear_new(conn: &Connection, pid: i64) {
 pub fn playlist_detail(conn: &Connection, pid: i64) -> Option<serde_json::Value> {
     let p = conn
         .query_row(
-            "SELECT id, name, cover, season_id, subscribed FROM bili_playlists WHERE id=?1",
+            "SELECT id, name, cover, season_id, src_bvid, subscribed FROM bili_playlists WHERE id=?1",
             [pid],
             |r| {
                 Ok(serde_json::json!({
@@ -620,7 +623,8 @@ pub fn playlist_detail(conn: &Connection, pid: i64) -> Option<serde_json::Value>
                     "name": r.get::<_, String>(1)?,
                     "cover": r.get::<_, Option<String>>(2)?,
                     "seasonId": r.get::<_, Option<i64>>(3)?,
-                    "subscribed": r.get::<_, i64>(4)? != 0,
+                    "srcBvid": r.get::<_, Option<String>>(4)?,
+                    "subscribed": r.get::<_, i64>(5)? != 0,
                 }))
             },
         )
@@ -728,12 +732,13 @@ pub fn hide_track(conn: &Connection, tid: i64, hidden: bool) -> Result<(), Strin
 pub fn set_subscribed(conn: &Connection, pid: i64, on: bool) -> Result<(), String> {
     let n = conn
         .execute(
-            "UPDATE bili_playlists SET subscribed=?1, updated_at=?2 WHERE id=?3 AND season_id IS NOT NULL",
+            "UPDATE bili_playlists SET subscribed=?1, updated_at=?2
+             WHERE id=?3 AND (season_id IS NOT NULL OR (src_bvid IS NOT NULL AND src_bvid<>''))",
             rusqlite::params![on as i64, now(), pid],
         )
         .map_err(|e| e.to_string())?;
     if n == 0 {
-        return Err("仅合集来源的在线歌单支持订阅".into());
+        return Err("仅合集/视频来源的在线歌单支持订阅".into());
     }
     Ok(())
 }
@@ -827,6 +832,13 @@ pub fn import_season(
 /// 返回 (是否有新增, 首个新曲 tid)
 pub fn add_video(conn: &Connection, client: &mut BiliClient, bvid: &str, pid: i64) -> Result<(bool, i64), String> {
     let (_, pages) = client.video_pages(bvid)?;
+    // 登记来源 bvid：分 P / 单视频创建的歌单可订阅追更（后续新增 P 自动加入）
+    // 仅当无合集来源且尚未登记（首个加入的视频成为来源），默认开启订阅
+    let _ = conn.execute(
+        "UPDATE bili_playlists SET src_bvid=?1, subscribed=1, updated_at=?2
+         WHERE id=?3 AND season_id IS NULL AND (src_bvid IS NULL OR src_bvid='')",
+        rusqlite::params![bvid, now(), pid],
+    );
     // 歌单封面懒填充：歌单无封面时用视频封面（不覆盖合集导入/已有封面）
     if let Some(cover) = pages.first().and_then(|a| a.cover.as_ref()) {
         let _ = conn.execute(
@@ -860,14 +872,24 @@ pub fn sync_playlist(
     pid: i64,
     progress: &dyn Fn(usize, usize),
 ) -> Result<usize, String> {
-    let (mid, sid): (i64, i64) = conn
+    // 来源解析：合集（season_id）或分 P / 单视频（src_bvid）
+    let (mid, sid, src_bvid): (Option<i64>, Option<i64>, Option<String>) = conn
         .query_row(
-            "SELECT mid, season_id FROM bili_playlists WHERE id=?1 AND season_id IS NOT NULL",
+            "SELECT mid, season_id, src_bvid FROM bili_playlists WHERE id=?1",
             [pid],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .map_err(|_| "仅合集来源的在线歌单支持同步".to_string())?;
-    let (_, archives) = client.season(mid, sid)?;
+        .map_err(|_| "歌单不存在".to_string())?;
+    let archives = if let Some(sid) = sid {
+        let (_, a) = client.season(mid.unwrap_or(0), sid)?;
+        a
+    } else if let Some(bv) = src_bvid.filter(|s| !s.is_empty()) {
+        // 视频来源：拉当前分 P 全集，与本地 diff（新增 P 续尾）
+        let (_, a) = client.video_pages(&bv)?;
+        a
+    } else {
+        return Err("仅合集/视频来源的在线歌单支持同步".into());
+    };
     let total = archives.len();
     let mut added = 0usize;
     for (i, a) in archives.iter().enumerate() {
@@ -1203,7 +1225,7 @@ mod tests {
         // 与 v6 迁移一致的表结构（测试独立，不依赖 open()）
         "CREATE TABLE bili_playlists(
             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, cover TEXT,
-            mid INTEGER, season_id INTEGER, subscribed INTEGER NOT NULL DEFAULT 0,
+            mid INTEGER, season_id INTEGER, src_bvid TEXT, subscribed INTEGER NOT NULL DEFAULT 0,
             last_synced_at INTEGER NOT NULL DEFAULT 0, has_new INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
          CREATE TABLE bili_tracks(

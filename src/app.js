@@ -2404,17 +2404,20 @@ function vOnline() {
   const p = L.biliPlaylists.find(x => x.id === state.biliPid);
   if (!p) return '<div class="empty">歌单不存在</div>';
   const isSeason = p.seasonId != null;
+  // 视频来源（分P/单视频）也能订阅：UP 主新增 P 时自动追更
+  const hasSource = isSeason || !!p.srcBvid;
+  const kindLabel = isSeason ? '合集' : (p.srcBvid ? '视频来源' : '');
   return `<div class="detail-head">
    <div class="cv-wrap"><div class="collage" id="biliCollage"><div class="empty" style="padding:40px 10px;font-size:12px">加载中…</div></div></div>
    <div style="flex:1;min-width:0;padding-bottom:4px">
-    <div class="kicker">在线歌单 · B站${isSeason ? ' · 合集' : ''}</div><h1>${esc(p.name)}</h1>
+    <div class="kicker">在线歌单 · B站${kindLabel ? ' · ' + kindLabel : ''}</div><h1>${esc(p.name)}</h1>
     <div class="meta" id="biliMeta">加载中…</div>
     <div class="acts">
       <button class="btn pri" onclick="playBiliPl(${p.id})">▶ 播放全部</button>
       <button class="btn" onclick="uiBiliAdd(${p.id})">＋ 添加视频/合集</button>
       <button class="btn" onclick="biliCacheAll(${p.id})" title="缓存全部音频（仅音乐，不含视频画面）">⤓ 缓存全部</button>
-      ${isSeason ? `<button class="btn" onclick="biliSyncNow(${p.id})">⟳ 立即同步</button>
-      <button class="btn" onclick="biliToggleSub(${p.id},${p.subscribed ? 'false' : 'true'})">${p.subscribed ? '取消订阅' : '订阅追更'}</button>` : ''}
+      ${hasSource ? `<button class="btn" onclick="biliSyncNow(${p.id})">⟳ 立即同步</button>
+      <button class="btn" onclick="biliToggleSub(${p.id},${p.subscribed ? 'false' : 'true'})" title="${isSeason ? '合集更新时自动追更' : '该视频新增分 P 时自动加入歌单'}">${p.subscribed ? '取消订阅' : '订阅追更'}</button>` : ''}
     </div></div></div>
   <div class="bili-tips">在线歌单曲目不进入专辑、艺术家、曲目库，与本地上传的音乐完全隔离。来源音质上限 192kbps AAC（B 站未登录档位）。</div>
   <div class="tlist" id="biliTracks"><div class="empty">加载中…</div></div>

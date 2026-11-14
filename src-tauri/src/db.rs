@@ -194,10 +194,13 @@ const MIGRATIONS: &[Migration] = &[
       DROP TABLE bili_tracks;
       ALTER TABLE bili_tracks_new RENAME TO bili_tracks;
       CREATE INDEX IF NOT EXISTS idx_bili_tracks_pl ON bili_tracks(playlist_id, position);"),
+    // 分 P / 单视频创建的歌单记录来源 bvid：新增分 P 可订阅追更（此前仅合集可订阅）
+    (7, "在线歌单加分P来源 bvid",
+     "ALTER TABLE bili_playlists ADD COLUMN src_bvid TEXT;"),
 ];
 
 /// 当前程序支持的库结构版本（有迁移条目时 = 末条版本号）
-const DB_VERSION: i64 = 6;
+const DB_VERSION: i64 = 7;
 
 fn run_migrations(conn: &Connection, db_path: Option<&PathBuf>) -> Result<(), String> {
     run_migrations_with(conn, db_path.map(|p| p as &std::path::Path), MIGRATIONS, DB_VERSION)
@@ -638,6 +641,7 @@ CREATE TABLE IF NOT EXISTS bili_playlists(
   cover TEXT,
   mid INTEGER,
   season_id INTEGER,
+  src_bvid TEXT,
   subscribed INTEGER NOT NULL DEFAULT 0,
   last_synced_at INTEGER NOT NULL DEFAULT 0,
   has_new INTEGER NOT NULL DEFAULT 0,
