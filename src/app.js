@@ -24,6 +24,7 @@ const state = {
   src: 'local',        // 'local' | 'bili'（当前活动音源，播放条事件按此分发）
   biliNow: null,       // {tid,title,cover,upper}（播放条展示）
   biliPid: null,       // bili-state 对应的歌单上下文（重绘行高亮用）
+  biliSort: { key: null, dir: 1 }, // 在线歌单列表排序：null=合集原序 | title 拼音 | date 日期 | dur 时长
 };
 const trackById = id => L.tracks.find(t => t.id === id);
 // 本地歌手图路径（"local:" 前缀）转 asset 协议
@@ -2314,9 +2315,19 @@ async function loadOnlineView() {
   if (!tracks.length) {
     el.innerHTML = '<div class="empty">歌单为空<br><span class="muted">点上方「添加视频/合集」，粘贴 B 站链接</span></div>';
   } else {
-    el.innerHTML = `<div class="tlist-h"><span>#</span><span>标题</span><span>UP 主</span><span>日期</span><span>时长</span></div>` + tracks.map((t, i) => `
+    // 排序只影响显示顺序：行上记 originalIdx（合集 position 序内的索引），
+    // 点击播放仍从该曲在队列中的真实位置开播，队列顺序不被排序打乱
+    const { key, dir } = state.biliSort;
+    const shown = tracks.map((t, i) => ({ t, i }));
+    if (key === 'title') shown.sort((a, b) => a.t.title.localeCompare(b.t.title, 'zh-CN') * dir);
+    else if (key === 'date') shown.sort((a, b) => ((a.t.pubdate ?? 0) - (b.t.pubdate ?? 0)) * dir);
+    else if (key === 'dur') shown.sort((a, b) => (a.t.duration - b.t.duration) * dir);
+    const th = (k, label) => key === k
+      ? `<span class="th-sort on" onclick="biliSortBy('${k}')" title="切换${label}排序">${label} ${dir > 0 ? '↑' : '↓'}</span>`
+      : `<span class="th-sort" onclick="biliSortBy('${k}')" title="切换${label}排序">${label} ⇅</span>`;
+    el.innerHTML = `<div class="tlist-h"><span>#</span>${th('title', '标题')}<span>UP 主</span>${th('date', '日期')}${th('dur', '时长')}</div>` + shown.map(({ t, i }, vi) => `
       <div class="trk ${state.src === 'bili' && state.biliNow?.tid === t.id ? 'playing' : ''}" onclick="playBiliAt(${i})" title="点击播放（在线流）">
-        <div class="no"><span class="num">${i + 1}</span></div>
+        <div class="no"><span class="num">${vi + 1}</span></div>
         <div class="ti"><div class="t">${esc(t.title)}</div></div>
         <div class="ar">${esc(t.upper || '—')}</div>
         <div class="ar" style="color:var(--tx2);font-size:12px">${t.pubdate ? fmtDate(t.pubdate) : '—'}</div>
@@ -2347,6 +2358,17 @@ function toggleBiliHidden() {
   if (list) list.style.display = biliHiddenOpen ? '' : 'none';
   const tg = document.querySelector('#biliHidHead .abk-tg');
   if (tg) tg.textContent = biliHiddenOpen ? '收起 ▴' : '展开 ▾';
+}
+
+/// 表头三态排序：点同列翻转方向，点不同列切换（null → key → 翻转 → 回 null 由 alt 提供，简化为 null→key→翻转循环）
+function biliSortBy(key) {
+  const s = state.biliSort;
+  if (s.key === key) {
+    s.dir = -s.dir;
+  } else {
+    s.key = key; s.dir = 1;
+  }
+  loadOnlineView();
 }
 
 async function biliHide(tid, hidden) {
