@@ -2412,6 +2412,7 @@ function vOnline() {
    <div style="flex:1;min-width:0;padding-bottom:4px">
     <div class="kicker">在线歌单 · B站${kindLabel ? ' · ' + kindLabel : ''}</div><h1>${esc(p.name)}</h1>
     <div class="meta" id="biliMeta">加载中…</div>
+    <div id="biliSrcBox" class="muted" style="font-size:11px;margin-top:4px"></div>
     <div class="acts">
       <button class="btn pri" onclick="playBiliPl(${p.id})">▶ 播放全部</button>
       <button class="btn" onclick="uiBiliAdd(${p.id})">＋ 添加视频/合集</button>
@@ -2443,6 +2444,16 @@ async function loadOnlineView() {
   if (meta) {
     const sum = tracks.reduce((n, t) => n + t.duration, 0);
     meta.textContent = `${tracks.length} 首 · 约 ${Math.round(sum / 60)} 分钟${pl.subscribed ? ' · 已订阅（自动追更）' : ''}`;
+  }
+  // 来源原始链接（导入时保存；点击复制）
+  const sb = document.getElementById('biliSrcBox');
+  if (sb) {
+    if (pl.srcUrl) {
+      const short = pl.srcUrl.length > 64 ? pl.srcUrl.slice(0, 64) + '…' : pl.srcUrl;
+      sb.innerHTML = `来源：<span style="cursor:pointer;text-decoration:underline" title="点击复制来源链接" onclick="copyBiliSrc()">${esc(short)}</span>`;
+    } else {
+      sb.innerHTML = '';
+    }
   }
   const el = document.getElementById('biliTracks');
   if (!tracks.length) {
@@ -2843,6 +2854,13 @@ async function playBiliAt(idx) {
   } catch (e) { toast(String(e), 'err'); }
 }
 
+/// 复制当前在线歌单的来源链接
+function copyBiliSrc() {
+  const u = BILI_DETAIL?.playlist?.srcUrl;
+  if (!u) return;
+  navigator.clipboard.writeText(u).then(() => toast('来源链接已复制', 'ok')).catch(() => {});
+}
+
 /// 历史歌单绑定来源：粘合集/视频链接后写入 mid/season_id 或 src_bvid 并开启订阅
 function uiBindSource(pid) {
   modal('绑定歌单来源',
@@ -2966,7 +2984,7 @@ async function biliAddGo(targetPid) {
       btn.textContent = '加入当前歌单'; btn.disabled = false;
       btn.onclick = async () => {
         try {
-          const r = await invoke('bili_add_video', { url, pid: targetPid });
+          const r = await invoke('bili_add_video', { url, pid: targetPid, bindSource: false });
           closeModal();
           toast(r.added ? '已加入歌单' : '已在歌单中（不重复加入）', r.added ? 'ok' : 'info');
           refresh(); if (state.view === 'online') loadOnlineView();
@@ -2984,8 +3002,10 @@ async function biliAddGo(targetPid) {
         const v = document.getElementById('mBiliPid').value;
         const customName = document.getElementById('mBiliName')?.value.trim() || pv.name;
         try {
-          const pid = v === 'new' ? await invoke('bili_create_playlist', { name: customName }) : Number(v);
-          const r = await invoke('bili_add_video', { url, pid });
+          const isNew = v === 'new';
+          const pid = isNew ? await invoke('bili_create_playlist', { name: customName }) : Number(v);
+          // 新建 → 该歌单即此视频来源（可订阅分P追更）；加入已有混合歌单 → 不登记
+          const r = await invoke('bili_add_video', { url, pid, bindSource: isNew });
           closeModal();
           toast(r.added ? '已加入歌单' : '已在歌单中（不重复加入）', r.added ? 'ok' : 'info');
           await refresh();

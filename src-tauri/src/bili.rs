@@ -615,7 +615,7 @@ pub fn clear_new(conn: &Connection, pid: i64) {
 pub fn playlist_detail(conn: &Connection, pid: i64) -> Option<serde_json::Value> {
     let p = conn
         .query_row(
-            "SELECT id, name, cover, season_id, src_bvid, subscribed FROM bili_playlists WHERE id=?1",
+            "SELECT id, name, cover, season_id, src_bvid, src_url, subscribed FROM bili_playlists WHERE id=?1",
             [pid],
             |r| {
                 Ok(serde_json::json!({
@@ -624,7 +624,8 @@ pub fn playlist_detail(conn: &Connection, pid: i64) -> Option<serde_json::Value>
                     "cover": r.get::<_, Option<String>>(2)?,
                     "seasonId": r.get::<_, Option<i64>>(3)?,
                     "srcBvid": r.get::<_, Option<String>>(4)?,
-                    "subscribed": r.get::<_, i64>(5)? != 0,
+                    "srcUrl": r.get::<_, Option<String>>(5)?,
+                    "subscribed": r.get::<_, i64>(6)? != 0,
                 }))
             },
         )
@@ -730,20 +731,20 @@ pub fn hide_track(conn: &Connection, tid: i64, hidden: bool) -> Result<(), Strin
 }
 
 /// 绑定合集来源（历史歌单补标记）：写 mid/season_id 并开启订阅
-pub fn bind_season_source(conn: &Connection, pid: i64, mid: i64, season_id: i64) -> Result<(), String> {
+pub fn bind_season_source(conn: &Connection, pid: i64, mid: i64, season_id: i64, src_url: Option<&str>) -> Result<(), String> {
     conn.execute(
-        "UPDATE bili_playlists SET mid=?1, season_id=?2, subscribed=1, updated_at=?3 WHERE id=?4",
-        rusqlite::params![mid, season_id, now(), pid],
+        "UPDATE bili_playlists SET mid=?1, season_id=?2, src_url=COALESCE(?3, src_url), subscribed=1, updated_at=?4 WHERE id=?5",
+        rusqlite::params![mid, season_id, src_url, now(), pid],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 /// 绑定视频来源（分P/单视频歌单补标记）：写 src_bvid 并开启订阅
-pub fn bind_video_source(conn: &Connection, pid: i64, bvid: &str) -> Result<(), String> {
+pub fn bind_video_source(conn: &Connection, pid: i64, bvid: &str, src_url: Option<&str>) -> Result<(), String> {
     conn.execute(
-        "UPDATE bili_playlists SET src_bvid=?1, subscribed=1, updated_at=?2 WHERE id=?3",
-        rusqlite::params![bvid, now(), pid],
+        "UPDATE bili_playlists SET src_bvid=?1, src_url=COALESCE(?2, src_url), subscribed=1, updated_at=?3 WHERE id=?4",
+        rusqlite::params![bvid, src_url, now(), pid],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -810,20 +811,14 @@ pub fn import_season(
     target_pid: Option<i64>,
     subscribe: bool,
     custom_name: Option<&str>,
+    src_url: Option<&str>,
     progress: &dyn Fn(usize, usize, &str),
 ) -> Result<(i64, usize, usize), String> {
     let (meta, archives) = client.season(mid, sid)?;
     let pid = match target_pid {
-        Some(p) => {
-            // 合并导入（空歌单/详情页「＋添加」）：同样登记来源，否则之后无法订阅追更。
-            // 仅在歌单尚无合集来源时写入（尊重已绑定来源，不覆盖）
-            let _ = conn.execute(
-                "UPDATE bili_playlists SET mid=?1, season_id=?2, subscribed=?3, updated_at=?4
-                 WHERE id=?5 AND season_id IS NULL",
-                rusqlite::params![mid, sid, subscribe as i64, now(), p],
-            );
-            p
-        }
+        // 合并导入（详情页「＋添加」）：追加曲目，不登记来源——
+        // 该歌单可能是用户拼多个来源的混合歌单；需要订阅时用详情页「绑定来源」
+        Some(p) => p,
         None => {
             let name = custom_name
                 .map(|s| s.trim())
@@ -831,8 +826,8 @@ pub fn import_season(
                 .unwrap_or(&meta.name);
             let pid = create_playlist(conn, name)?;
             let _ = conn.execute(
-                "UPDATE bili_playlists SET cover=?1, mid=?2, season_id=?3, subscribed=?4, updated_at=?5 WHERE id=?6",
-                rusqlite::params![meta.cover, mid, sid, subscribe as i64, now(), pid],
+                "UPDATE bili_playlists SET cover=?1, mid=?2, season_id=?3, src_url=?4, subscribed=?5, updated_at=?6 WHERE id=?7",
+                rusqlite::params![meta.cover, mid, sid, src_url, subscribe as i64, now(), pid],
             );
             pid
         }
@@ -860,14 +855,27 @@ pub fn import_season(
 /// 添加单个视频：分 P 视频每个 P 独立成曲（音乐 UP 常用分 P 发专辑）。
 /// 返回 (是否有新增, 首个新曲 tid)
 pub fn add_video(conn: &Connection, client: &mut BiliClient, bvid: &str, pid: i64) -> Result<(bool, i64), String> {
+    add_video_opts(conn, client, bvid, pid, false, None)
+}
+
+/// bind_source=true：该歌单是为这个视频新建的 → 登记来源（分P追更）；
+/// 手动新建的「在线歌单」里拼不同视频时用 false（混合歌单，不登记不订阅）
+pub fn add_video_opts(
+    conn: &Connection,
+    client: &mut BiliClient,
+    bvid: &str,
+    pid: i64,
+    bind_source: bool,
+    src_url: Option<&str>,
+) -> Result<(bool, i64), String> {
     let (_, pages) = client.video_pages(bvid)?;
-    // 登记来源 bvid：分 P / 单视频创建的歌单可订阅追更（后续新增 P 自动加入）
-    // 仅当无合集来源且尚未登记（首个加入的视频成为来源），默认开启订阅
-    let _ = conn.execute(
-        "UPDATE bili_playlists SET src_bvid=?1, subscribed=1, updated_at=?2
-         WHERE id=?3 AND season_id IS NULL AND (src_bvid IS NULL OR src_bvid='')",
-        rusqlite::params![bvid, now(), pid],
-    );
+    if bind_source {
+        let _ = conn.execute(
+            "UPDATE bili_playlists SET src_bvid=?1, src_url=COALESCE(?2, src_url), subscribed=1, updated_at=?3
+             WHERE id=?4 AND season_id IS NULL",
+            rusqlite::params![bvid, src_url, now(), pid],
+        );
+    }
     // 歌单封面懒填充：歌单无封面时用视频封面（不覆盖合集导入/已有封面）
     if let Some(cover) = pages.first().and_then(|a| a.cover.as_ref()) {
         let _ = conn.execute(
@@ -1254,7 +1262,7 @@ mod tests {
         // 与 v6 迁移一致的表结构（测试独立，不依赖 open()）
         "CREATE TABLE bili_playlists(
             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, cover TEXT,
-            mid INTEGER, season_id INTEGER, src_bvid TEXT, subscribed INTEGER NOT NULL DEFAULT 0,
+            mid INTEGER, season_id INTEGER, src_bvid TEXT, src_url TEXT, subscribed INTEGER NOT NULL DEFAULT 0,
             last_synced_at INTEGER NOT NULL DEFAULT 0, has_new INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
          CREATE TABLE bili_tracks(

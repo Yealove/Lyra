@@ -1582,14 +1582,15 @@ fn bili_import_season(
             let meta = client.season_meta_only(mid, season_id)?;
             let pid = bili::create_playlist(&conn, &meta.name)?;
             conn.execute(
-                "UPDATE bili_playlists SET cover=?1, mid=?2, season_id=?3, subscribed=?4, updated_at=?5 WHERE id=?6",
-                rusqlite::params![meta.cover, mid, season_id, subscribe as i64, bili_now(), pid],
+                "UPDATE bili_playlists SET cover=?1, mid=?2, season_id=?3, src_url=?7, subscribed=?4, updated_at=?5 WHERE id=?6",
+                rusqlite::params![meta.cover, mid, season_id, subscribe as i64, bili_now(), pid, url],
             )
             .map_err(|e| e.to_string())?;
             pid
         }
     };
     let app2 = app.clone();
+    let src_url = url.clone();
     std::thread::Builder::new()
         .name("lyra-bili-import".into())
         .spawn(move || {
@@ -1605,7 +1606,7 @@ fn bili_import_season(
                 Err(e) => return done(serde_json::json!({ "pid": pid, "error": e })),
             };
             let app3 = app2.clone();
-            match bili::import_season(&conn, &mut client, mid, season_id, Some(pid), subscribe, name.as_deref(), &|d, t, title| {
+            match bili::import_season(&conn, &mut client, mid, season_id, Some(pid), subscribe, name.as_deref(), Some(&src_url), &|d, t, title| {
                 let _ = app3.emit(
                     "bili-import-progress",
                     serde_json::json!({ "done": d, "total": t, "title": title }),
@@ -1620,14 +1621,22 @@ fn bili_import_season(
 }
 
 #[tauri::command]
-async fn bili_add_video(app: AppHandle, url: String, pid: i64) -> Result<serde_json::Value, String> {
+async fn bili_add_video(
+    app: AppHandle,
+    url: String,
+    pid: i64,
+    // true=该歌单为这个视频新建（登记来源可订阅分P追更）；
+    // false=加入已有歌单（可能是混合歌单，不登记不订阅）
+    bind_source: Option<bool>,
+) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let bili::BiliRef::Video { bvid } = bili::parse_input(&url)? else {
             return Err("不是视频链接".into());
         };
         let conn = rusqlite::Connection::open(db::db_path(&app)).map_err(|e| e.to_string())?;
         let mut client = bili::BiliClient::new()?;
-        let (added, tid) = bili::add_video(&conn, &mut client, &bvid, pid)?;
+        let (added, tid) =
+            bili::add_video_opts(&conn, &mut client, &bvid, pid, bind_source.unwrap_or(false), Some(&url))?;
         Ok(serde_json::json!({ "added": added, "tid": tid }))
     })
     .await
@@ -1688,11 +1697,11 @@ async fn bili_bind_source(app: AppHandle, pid: i64, url: String) -> Result<serde
         let conn = rusqlite::Connection::open(&db).map_err(|e| e.to_string())?;
         match r {
             bili::BiliRef::Season { mid, season_id } => {
-                bili::bind_season_source(&conn, pid, mid, season_id)?;
+                bili::bind_season_source(&conn, pid, mid, season_id, Some(&url))?;
                 Ok(serde_json::json!({ "kind": "season" }))
             }
             bili::BiliRef::Video { bvid } => {
-                bili::bind_video_source(&conn, pid, &bvid)?;
+                bili::bind_video_source(&conn, pid, &bvid, Some(&url))?;
                 Ok(serde_json::json!({ "kind": "video" }))
             }
         }
