@@ -2607,17 +2607,22 @@ const bsUrl = (tid, kind, id) => {
 };
 
 /// 拉取单轨：bs:// 协议分段 Range 循环 → 分块入队。
-/// 分段 2MB：协议响应为整段字节，Range 控制单次内存；串行 await 天然限并发
+/// 分段 2MB：协议响应为整段字节，Range 控制单次内存；串行 await 天然限并发。
+/// 结束判定三通道：416（范围越界=到尾）/ 回包短于请求段（尾段或 200 全量）/
+/// total 对齐——部分 CDN 节点忽略 Range 回 200 全量，content-range 判 total
+/// 失灵后多拉一段得 416，此前被当失败弹 toast（但数据其实已够，播放正常）
 async function mseFetchTrack(tid, kind, quality) {
   const ctl = new AbortController();
   MSE.aborts.push(ctl);
   const base = bsUrl(tid, kind, kind === 'video' ? quality : 0);
   const CHUNK = 2 * 1024 * 1024;
+  let fed = 0;
   try {
     let pos = 0, total = 0;
     for (;;) {
       if (!MSE || MSE.sbs[kind] == null) return; // 已被清理
       const resp = await fetch(base, { headers: { Range: `bytes=${pos}-${pos + CHUNK - 1}` }, signal: ctl.signal });
+      if (resp.status === 416) break; // 请求范围越过文件尾 = 正常完成
       if (!resp.ok) throw `HTTP ${resp.status}`;
       const cr = resp.headers.get('content-range') || '';
       const m = cr.match(/\/(\d+)$/);
@@ -2625,12 +2630,14 @@ async function mseFetchTrack(tid, kind, quality) {
       const buf = new Uint8Array(await resp.arrayBuffer());
       if (!buf.length) break;
       if (!MSE || MSE.sbs[kind] == null) return;
+      fed += buf.byteLength;
       MSE.bytes[kind] = (MSE.bytes[kind] || 0) + buf.byteLength;
       MSE.totals[kind] = total;
       MSE.queues[kind].push(buf);
       msePump(kind);
       mseBufLabel();
       pos += buf.byteLength;
+      if (buf.byteLength < CHUNK) break; // 尾段；200 全量（整文件一次回）也在此结束
       if (total && pos >= total) break;
     }
     MSE.done[kind] = true;
@@ -2639,7 +2646,9 @@ async function mseFetchTrack(tid, kind, quality) {
   } catch (e) {
     if (ctl.signal.aborted) return;
     console.warn(`[mse] ${kind} 拉取失败:`, e);
-    toast(`视频${kind === 'video' ? '' : '音频'}流加载失败`, 'err');
+    // 已喂入数据后的中途失败不弹提示（画面/声音仍在，弹了只会困扰）；
+    // 仅在一字节未得（该轨真的没了）时提示
+    if (!fed) toast(`视频${kind === 'video' ? '' : '音频'}流加载失败`, 'err');
   }
 }
 
