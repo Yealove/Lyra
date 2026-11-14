@@ -2515,7 +2515,7 @@ async function openVideo(bvid, tid) {
   videoOverlay.style.display = '';
   // 播放器模式偏好（lyra.videoPlayer：'mse'|'iframe'，默认 mse）
   if (localStorage.getItem('lyra.videoPlayer') === 'iframe') {
-    openVideoIframe(bvid);
+    openVideoIframe(bvid, MSE?.page || state.biliNow?.page);
     return;
   }
   videoFrame.style.display = 'none';
@@ -2531,8 +2531,8 @@ async function openVideo(bvid, tid) {
   }
 }
 
-/// 官方 iframe 播放器模式
-function openVideoIframe(bvid) {
+/// 官方 iframe 播放器模式（分 P 视频按曲目 page 定位）
+function openVideoIframe(bvid, page) {
   mseTeardown();
   mseVideo.style.display = 'none';
   videoFrame.style.display = '';
@@ -2540,7 +2540,7 @@ function openVideoIframe(bvid) {
   voBuf.textContent = '';
   voFallbackBtn.textContent = '自建播放器 ▸';
   if (bvid) {
-    videoFrame.src = `https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&danmaku=1&autoplay=1&page=1`;
+    videoFrame.src = `https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&danmaku=1&autoplay=1&page=${page || 1}`;
   }
 }
 
@@ -2552,7 +2552,7 @@ function toggleVideoPlayerMode() {
   const bvid = MSE?.bvid || MSE_BVID_CACHE;
   const tid = MSE?.tid;
   if (toIframe) {
-    openVideoIframe(bvid);
+    openVideoIframe(bvid, MSE?.page || state.biliNow?.page);
   } else if (bvid) {
     openVideo(bvid, tid);
   }
@@ -2756,7 +2756,7 @@ function mseTeardown() {
 
 /// MSE 异常自动回退：官方播放器（游客 360P）——不写偏好，下次仍优先 MSE
 function mseFallbackIframe() {
-  openVideoIframe(MSE?.bvid || MSE_BVID_CACHE);
+  openVideoIframe(MSE?.bvid || MSE_BVID_CACHE, MSE?.page || state.biliNow?.page);
 }
 
 function closeVideo() {
@@ -2900,7 +2900,7 @@ async function biliAddGo(targetPid) {
     box.innerHTML = `
       <div class="bili-pv">
         ${pv.cover ? `<img src="${pv.cover}" referrerpolicy="no-referrer">` : ''}
-        <div style="flex:1;min-width:0"><b>${esc(pv.name)}</b><div class="muted" style="font-size:12px;margin-top:2px">视频 · ${fmt(pv.duration)}${pv.upper ? ' · UP：' + esc(pv.upper) : ''}</div></div>
+        <div style="flex:1;min-width:0"><b>${esc(pv.name)}</b><div class="muted" style="font-size:12px;margin-top:2px">视频 · ${fmt(pv.duration)}${pv.upper ? ' · UP：' + esc(pv.upper) : ''}${pv.pages > 1 ? ` · ${pv.pages} 个分 P（每个 P 独立成曲）` : ''}</div></div>
       </div>`;
     if (targetPid) {
       btn.textContent = '加入当前歌单'; btn.disabled = false;
@@ -3902,8 +3902,8 @@ async function doRemoveRoot(path, btn) {
     // 标题/封面从当前详情缓存取（详情页打开时），兜底用事件内标题
     const found = BILI_DETAIL?.tracks?.find(x => x.id === tid);
     state.biliNow = found
-      ? { tid, title: found.title, cover: found.cover, upper: found.upper, bvid: found.bvid }
-      : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null, bvid: null };
+      ? { tid, title: found.title, cover: found.cover, upper: found.upper, bvid: found.bvid, page: found.page }
+      : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null, bvid: null, page: 1 };
     lastNpId = null; // 强制重绘播放条
     syncVideoBtn();
     // 视频模式下的切歌联动：MSE 跟随换视频（重装载）；新曲加载后立即静音

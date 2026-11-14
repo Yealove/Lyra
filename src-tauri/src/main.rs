@@ -1234,18 +1234,18 @@ fn bili_build_decoder(
     // 播放源：缓存命中（标记+文件+内容三重校验）→ 本地文件零网络；
     // 缓存内容异常（CDN 节点错位曾把视频轨存成音频缓存）→ 自动清废缓存降级在线流
     let cache_ok = _cached != 0 && {
-        let p = bili::cache_path(app, &bvid);
+        let p = bili::cache_path(app, &bvid, cid);
         p.is_file() && bili_audio::probe_file_decodes(&p)
     };
     let dec = if cache_ok {
-        let f = std::fs::File::open(bili::cache_path(app, &bvid))
+        let f = std::fs::File::open(bili::cache_path(app, &bvid, cid))
             .map_err(|e| format!("打开缓存失败: {e}"))?;
         rodio::Decoder::new(Box::new(std::io::BufReader::new(f)) as Box<dyn bili_audio::ReadSeek>)
             .map_err(|e| format!("缓存解码失败: {e}"))?
     } else {
         if _cached != 0 {
             eprintln!("[lyra-bili] 缓存校验失败，清废缓存转在线流: {bvid}");
-            let _ = std::fs::remove_file(bili::cache_path(app, &bvid));
+            let _ = std::fs::remove_file(bili::cache_path(app, &bvid, cid));
             let _ = conn.execute("UPDATE bili_tracks SET cached=0 WHERE id=?1", [tid]);
         }
         let (cid_new, urls, _size) = client.resolve_audio(&bvid, cid)?;
@@ -1520,10 +1520,12 @@ async fn bili_parse_preview(url: String) -> Result<serde_json::Value, String> {
                 }))
             }
             bili::BiliRef::Video { bvid } => {
-                let v = client.video(&bvid)?;
+                let pages = client.video_pages(&bvid)?;
+                let v = pages.first().ok_or("视频信息解析失败")?;
                 Ok(serde_json::json!({
                     "kind": "video", "bvid": bvid, "name": v.title,
                     "cover": v.cover, "duration": v.duration, "upper": v.upper,
+                    "pages": pages.len(),
                 }))
             }
         }

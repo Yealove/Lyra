@@ -169,10 +169,35 @@ const MIGRATIONS: &[Migration] = &[
     // 追更角标：订阅同步发现新视频置 1，用户打开歌单详情清零
     (5, "在线歌单加追更角标列",
      "ALTER TABLE bili_playlists ADD COLUMN has_new INTEGER NOT NULL DEFAULT 0;"),
+    // 分 P 视频：每个 P 一条曲目（音乐 UP 常用分 P 发专辑）。
+    // 去重键从 (playlist_id,bvid) 改为 (playlist_id,bvid,cid)，SQLite 改约束须重建表
+    (6, "在线歌单支持分 P（重建 bili_tracks 去重键加 page 列）",
+     "CREATE TABLE IF NOT EXISTS bili_tracks_new(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bvid TEXT NOT NULL,
+        cid INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        cover TEXT,
+        duration REAL NOT NULL DEFAULT 0,
+        upper TEXT,
+        pubdate INTEGER,
+        playlist_id INTEGER NOT NULL REFERENCES bili_playlists(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        page INTEGER NOT NULL DEFAULT 1,
+        hidden INTEGER NOT NULL DEFAULT 0,
+        cached INTEGER NOT NULL DEFAULT 0,
+        added_at INTEGER NOT NULL,
+        UNIQUE(playlist_id, bvid, cid)
+      );
+      INSERT INTO bili_tracks_new(id,bvid,cid,title,cover,duration,upper,pubdate,playlist_id,position,hidden,cached,added_at)
+        SELECT id,bvid,cid,title,cover,duration,upper,pubdate,playlist_id,position,hidden,cached,added_at FROM bili_tracks;
+      DROP TABLE bili_tracks;
+      ALTER TABLE bili_tracks_new RENAME TO bili_tracks;
+      CREATE INDEX IF NOT EXISTS idx_bili_tracks_pl ON bili_tracks(playlist_id, position);"),
 ];
 
 /// 当前程序支持的库结构版本（有迁移条目时 = 末条版本号）
-const DB_VERSION: i64 = 5;
+const DB_VERSION: i64 = 6;
 
 fn run_migrations(conn: &Connection, db_path: Option<&PathBuf>) -> Result<(), String> {
     run_migrations_with(conn, db_path.map(|p| p as &std::path::Path), MIGRATIONS, DB_VERSION)
@@ -627,12 +652,14 @@ CREATE TABLE IF NOT EXISTS bili_tracks(
   cover TEXT,
   duration REAL NOT NULL DEFAULT 0,
   upper TEXT,
+  pubdate INTEGER,
   playlist_id INTEGER NOT NULL REFERENCES bili_playlists(id) ON DELETE CASCADE,
   position INTEGER NOT NULL,
+  page INTEGER NOT NULL DEFAULT 1,
   hidden INTEGER NOT NULL DEFAULT 0,
   cached INTEGER NOT NULL DEFAULT 0,
   added_at INTEGER NOT NULL,
-  UNIQUE(playlist_id, bvid)
+  UNIQUE(playlist_id, bvid, cid)
 );
 CREATE INDEX IF NOT EXISTS idx_bili_tracks_pl ON bili_tracks(playlist_id, position);
 "#;

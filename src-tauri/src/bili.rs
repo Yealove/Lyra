@@ -220,13 +220,42 @@ impl BiliClient {
         Ok((meta_out.ok_or("合集元数据缺失")?, all))
     }
 
-    /// 单视频信息（view API：标题/时长/封面/UP 主/cid）
+    /// 单视频信息（view API：标题/时长/封面/UP 主/cid）。
+    /// 多 P 时 title 取视频总标题、cid 为 P1——完整分 P 用 video_pages
     pub fn video(&mut self, bvid: &str) -> Result<Archive, String> {
         let data = self.get_json(&format!("{API}/x/web-interface/view?bvid={bvid}"))?;
         let mut a = archive_from_json(&data).ok_or("视频信息解析失败")?;
         a.cid = data["cid"].as_i64().unwrap_or(0);
         a.upper = data["owner"]["name"].as_str().map(|s| s.to_string());
         Ok(a)
+    }
+
+    /// 分 P 完整列表（每个 P 独立曲目：音乐 UP 常用分 P 发专辑）。
+    /// 单 P 视频返回 1 条（等价 video 的信息）
+    pub fn video_pages(&mut self, bvid: &str) -> Result<Vec<Archive>, String> {
+        let data = self.get_json(&format!("{API}/x/web-interface/view?bvid={bvid}"))?;
+        let base = archive_from_json(&data).ok_or("视频信息解析失败")?;
+        let upper = data["owner"]["name"].as_str().map(|s| s.to_string());
+        let pages = data["pages"].as_array().cloned().unwrap_or_default();
+        if pages.is_empty() {
+            let mut a = base;
+            a.cid = data["cid"].as_i64().unwrap_or(0);
+            a.upper = upper;
+            return Ok(vec![a]);
+        }
+        Ok(pages
+            .iter()
+            .map(|p| Archive {
+                bvid: base.bvid.clone(),
+                title: p["part"].as_str().unwrap_or(&base.title).to_string(),
+                duration: p["duration"].as_f64().unwrap_or(base.duration),
+                cover: base.cover.clone(),
+                upper: upper.clone(),
+                cid: p["cid"].as_i64().unwrap_or(0),
+                pubdate: base.pubdate,
+                page: p["page"].as_i64().unwrap_or(1),
+            })
+            .collect())
     }
 
     /// playurl 拉取（resolve_audio / resolve_media / media_manifest 共用）
@@ -437,6 +466,7 @@ fn archive_from_json(a: &serde_json::Value) -> Option<Archive> {
         upper: None,
         cid: 0,
         pubdate: a["pubdate"].as_i64(),
+        page: 1,
     })
 }
 
@@ -504,6 +534,8 @@ pub struct Archive {
     pub upper: Option<String>,
     pub cid: i64,
     pub pubdate: Option<i64>,
+    /// 分 P 序号（1 起；单 P 视频恒 1）
+    pub page: i64,
 }
 
 fn now() -> i64 {
@@ -536,6 +568,8 @@ pub struct BiliTrack {
     pub upper: Option<String>,
     pub pubdate: Option<i64>,
     pub position: i64,
+    /// 分 P 序号（视频模式 iframe 用 ?page=N）
+    pub page: i64,
     pub cached: bool,
 }
 
@@ -591,7 +625,7 @@ pub fn playlist_detail(conn: &Connection, pid: i64) -> Option<serde_json::Value>
         .ok()?;
     let tracks: Vec<BiliTrack> = conn
         .prepare(
-            "SELECT id, bvid, title, cover, duration, upper, pubdate, position, cached
+            "SELECT id, bvid, title, cover, duration, upper, pubdate, position, page, cached
              FROM bili_tracks WHERE playlist_id=?1 AND hidden=0 ORDER BY position",
         )
         .and_then(|mut s| {
@@ -605,7 +639,8 @@ pub fn playlist_detail(conn: &Connection, pid: i64) -> Option<serde_json::Value>
                     upper: r.get(5)?,
                     pubdate: r.get(6)?,
                     position: r.get(7)?,
-                    cached: r.get::<_, i64>(8)? != 0,
+                    page: r.get(8)?,
+                    cached: r.get::<_, i64>(9)? != 0,
                 })
             })
             .map(|rows| rows.filter_map(|x| x.ok()).collect())
@@ -623,7 +658,7 @@ pub fn playlist_detail(conn: &Connection, pid: i64) -> Option<serde_json::Value>
 
 pub fn hidden_tracks(conn: &Connection, pid: i64) -> Vec<BiliTrack> {
     conn.prepare(
-        "SELECT id, bvid, title, cover, duration, upper, pubdate, position, cached
+        "SELECT id, bvid, title, cover, duration, upper, pubdate, position, page, cached
          FROM bili_tracks WHERE playlist_id=?1 AND hidden=1 ORDER BY position",
     )
     .and_then(|mut s| {
@@ -637,7 +672,8 @@ pub fn hidden_tracks(conn: &Connection, pid: i64) -> Vec<BiliTrack> {
                 upper: r.get(5)?,
                 pubdate: r.get(6)?,
                 position: r.get(7)?,
-                cached: r.get::<_, i64>(8)? != 0,
+                page: r.get(8)?,
+                cached: r.get::<_, i64>(9)? != 0,
             })
         })
         .map(|rows| rows.filter_map(|x| x.ok()).collect())
@@ -701,21 +737,22 @@ pub fn set_subscribed(conn: &Connection, pid: i64, on: bool) -> Result<(), Strin
 }
 
 /// 追加一条视频到歌单尾部：已存在则刷新元数据（返回 false）。
-/// 同步/重复导入借此补齐老数据（UP 主名、pubdate 等），bvid 幂等
+/// 去重键 (playlist_id, bvid, cid)——分 P 视频每个 P 独立成曲；
+/// 同步/重复导入借此补齐老数据（UP 主名、pubdate 等）
 fn append_track(conn: &Connection, pid: i64, a: &Archive) -> Result<bool, String> {
     let exists: bool = conn
         .query_row(
-            "SELECT 1 FROM bili_tracks WHERE playlist_id=?1 AND bvid=?2",
-            rusqlite::params![pid, a.bvid],
+            "SELECT 1 FROM bili_tracks WHERE playlist_id=?1 AND bvid=?2 AND cid=?3",
+            rusqlite::params![pid, a.bvid, a.cid],
             |_| Ok(()),
         )
         .is_ok();
     if exists {
         conn.execute(
             "UPDATE bili_tracks SET title=?1, cover=?2, duration=?3,
-                upper=COALESCE(?4, upper), pubdate=COALESCE(?5, pubdate)
-             WHERE playlist_id=?6 AND bvid=?7",
-            rusqlite::params![a.title, a.cover, a.duration, a.upper, a.pubdate, pid, a.bvid],
+                upper=COALESCE(?4, upper), pubdate=COALESCE(?5, pubdate), page=?8
+             WHERE playlist_id=?6 AND bvid=?7 AND cid=?9",
+            rusqlite::params![a.title, a.cover, a.duration, a.upper, a.pubdate, pid, a.bvid, a.page, a.cid],
         )
         .map_err(|e| e.to_string())?;
         return Ok(false);
@@ -728,9 +765,9 @@ fn append_track(conn: &Connection, pid: i64, a: &Archive) -> Result<bool, String
         )
         .unwrap_or(0);
     conn.execute(
-        "INSERT INTO bili_tracks(bvid,cid,title,cover,duration,upper,pubdate,playlist_id,position,added_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-        rusqlite::params![a.bvid, a.cid, a.title, a.cover, a.duration, a.upper, a.pubdate, pid, next, now()],
+        "INSERT INTO bili_tracks(bvid,cid,title,cover,duration,upper,pubdate,playlist_id,position,page,added_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        rusqlite::params![a.bvid, a.cid, a.title, a.cover, a.duration, a.upper, a.pubdate, pid, next, a.page, now()],
     )
     .map_err(|e| e.to_string())?;
     Ok(true)
@@ -779,16 +816,26 @@ pub fn import_season(
     Ok((pid, added, skipped))
 }
 
-/// 添加单个视频
+/// 添加单个视频：分 P 视频每个 P 独立成曲（音乐 UP 常用分 P 发专辑）。
+/// 返回 (是否有新增, 首个新曲 tid)
 pub fn add_video(conn: &Connection, client: &mut BiliClient, bvid: &str, pid: i64) -> Result<(bool, i64), String> {
-    let a = client.video(bvid)?;
-    let inserted = append_track(conn, pid, &a)?;
-    let tid = conn.query_row(
-        "SELECT id FROM bili_tracks WHERE playlist_id=?1 AND bvid=?2",
-        rusqlite::params![pid, bvid],
-        |r| r.get(0),
-    ).unwrap_or(0);
-    Ok((inserted, tid))
+    let pages = client.video_pages(bvid)?;
+    let mut any = false;
+    let mut first_tid = 0i64;
+    for a in &pages {
+        let inserted = append_track(conn, pid, a)?;
+        if inserted {
+            any = true;
+            if first_tid == 0 {
+                first_tid = conn.query_row(
+                    "SELECT id FROM bili_tracks WHERE playlist_id=?1 AND bvid=?2 AND cid=?3",
+                    rusqlite::params![pid, a.bvid, a.cid],
+                    |r| r.get(0),
+                ).unwrap_or(0);
+            }
+        }
+    }
+    Ok((any, first_tid))
 }
 
 /// 订阅同步：拉合集全集 diff，新增 bvid 追加尾部；源删除的保留不动。
@@ -840,8 +887,13 @@ pub fn cache_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
     d
 }
 
-pub fn cache_path(app: &tauri::AppHandle, bvid: &str) -> std::path::PathBuf {
-    cache_dir(app).join(format!("{bvid}.m4s"))
+pub fn cache_path(app: &tauri::AppHandle, bvid: &str, cid: i64) -> std::path::PathBuf {
+    // 分 P 同 bvid 不同 cid：多 P 用 {bvid}_{cid}.m4s；cid=0 的老数据保持 {bvid}.m4s
+    if cid > 0 {
+        cache_dir(app).join(format!("{bvid}_{cid}.m4s"))
+    } else {
+        cache_dir(app).join(format!("{bvid}.m4s"))
+    }
 }
 
 pub fn cache_info(app: &tauri::AppHandle) -> serde_json::Value {
@@ -889,7 +941,7 @@ pub fn download_track(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(|e| format!("读取曲目失败: {e}"))?;
-    let dst = cache_path(app, &bvid);
+    let dst = cache_path(app, &bvid, cid);
     if cached != 0 && dst.is_file() {
         return Ok(());
     }
@@ -1004,6 +1056,7 @@ mod tests {
             upper: None,
             cid: 1,
             pubdate: None,
+            page: 1,
         };
         assert!(append_track(&conn, pa, &a).unwrap());
         assert!(append_track(&conn, pb, &a).unwrap());
@@ -1040,6 +1093,7 @@ mod tests {
                 upper: None,
                 cid: 0,
                 pubdate: None,
+                page: 1,
             };
             assert!(append_track(&conn, pid, &a).unwrap());
         }
@@ -1051,6 +1105,7 @@ mod tests {
             upper: None,
             cid: 0,
             pubdate: None,
+            page: 1,
         };
         assert!(!append_track(&conn, pid, &dup).unwrap(), "重复 bvid 应跳过新增");
         // 重复添加会刷新元数据（同步补齐老数据的通道）
@@ -1131,20 +1186,40 @@ mod tests {
     }
 
     fn db_test_schema() -> &'static str {
-        // 与 v3 迁移一致的表结构（测试独立，不依赖 open()）
+        // 与 v6 迁移一致的表结构（测试独立，不依赖 open()）
         "CREATE TABLE bili_playlists(
             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, cover TEXT,
             mid INTEGER, season_id INTEGER, subscribed INTEGER NOT NULL DEFAULT 0,
-            last_synced_at INTEGER NOT NULL DEFAULT 0,
+            last_synced_at INTEGER NOT NULL DEFAULT 0, has_new INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
          CREATE TABLE bili_tracks(
             id INTEGER PRIMARY KEY AUTOINCREMENT, bvid TEXT NOT NULL,
             cid INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL, cover TEXT,
             duration REAL NOT NULL DEFAULT 0, upper TEXT, pubdate INTEGER,
             playlist_id INTEGER NOT NULL REFERENCES bili_playlists(id) ON DELETE CASCADE,
-            position INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0,
+            position INTEGER NOT NULL, page INTEGER NOT NULL DEFAULT 1,
+            hidden INTEGER NOT NULL DEFAULT 0,
             cached INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL,
-            UNIQUE(playlist_id, bvid));
+            UNIQUE(playlist_id, bvid, cid));
          CREATE INDEX idx_bili_tracks_pl ON bili_tracks(playlist_id, position);"
+    }
+
+    /// 分 P：同 bvid 不同 cid 各自独立成曲，重复添加（同 P）幂等
+    #[test]
+    fn multi_page_tracks_independent() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(db_test_schema()).unwrap();
+        let pid = create_playlist(&conn, "t").unwrap();
+        let p1 = Archive { bvid: "BV1up4y1X7cj".into(), title: "P1".into(), duration: 180.0, cover: None, upper: None, cid: 111, pubdate: None, page: 1 };
+        let p2 = Archive { bvid: "BV1up4y1X7cj".into(), title: "P2".into(), duration: 200.0, cover: None, upper: None, cid: 222, pubdate: None, page: 2 };
+        assert!(append_track(&conn, pid, &p1).unwrap());
+        assert!(append_track(&conn, pid, &p2).unwrap(), "同 bvid 不同 cid 应各自成曲");
+        assert!(!append_track(&conn, pid, &p2).unwrap(), "同 P 重复添加幂等");
+        let d = playlist_detail(&conn, pid).unwrap();
+        assert_eq!(d["tracks"].as_array().unwrap().len(), 2);
+        let page2: i64 = conn
+            .query_row("SELECT page FROM bili_tracks WHERE cid=222", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(page2, 2, "page 列应写入");
     }
 }
