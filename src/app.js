@@ -92,6 +92,7 @@ function renderCrumb() {
   if (state.view === 'artist') s = `音乐库 / 艺术家 / <b>${esc(state.artist)}</b>`;
   if (state.view === 'playlist') { const p = L.playlists.find(x => x.id === state.playlistId); s = `歌单 / <b>${esc(p ? p.name : '')}</b>`; }
   if (state.view === 'online') { const p = L.biliPlaylists.find(x => x.id === state.biliPid); s = `在线歌单 / <b>${esc(p ? p.name : '')}</b>`; }
+  if (state.view === 'playlists') s = '歌单 / <b>全部</b>';
   crumb.innerHTML = s;
 }
 function go(v, id) {
@@ -180,7 +181,7 @@ function render() {
   ['favorites', 'recent', 'top'].forEach(k =>
     document.getElementById('nav-' + k).classList.toggle('on', state.view === 'smart' && state.smartKind === k));
   renderSide(); renderCrumb();
-  const map = { albums: vAlbums, album: vAlbum, artists: vArtists, artist: vArtist, tracks: vTracks, folders: vFolders, stats: vStats, dups: vDups, playlist: vPlaylist, lyricsfetch: vLyricsFetch, enrich: vEnrich, smart: vSmart, settings: vSettings, online: vOnline };
+  const map = { albums: vAlbums, album: vAlbum, artists: vArtists, artist: vArtist, tracks: vTracks, folders: vFolders, stats: vStats, dups: vDups, playlist: vPlaylist, lyricsfetch: vLyricsFetch, enrich: vEnrich, smart: vSmart, settings: vSettings, online: vOnline, playlists: vPlaylistsAll };
   // 设置页单页模式：记下内容区滚动位置（render 会重建 DOM），渲染后恢复——
   // 否则改任何设置项（缓存开关等触发 render）都会跳回顶部
   const keepScroll = state.view === 'settings' ? (document.getElementById('setBody')?.scrollTop ?? null) : null;
@@ -298,6 +299,31 @@ function vAlbums() {
     <div class="a">${esc(fmtArtists(a.artist))}${a.year ? ' · ' + a.year : ''}</div>
     <div class="a">${sbadge(a.source)} · ${a.track_count} 首</div></div></div>`).join('')}</div>`;
 }
+/// 歌单总览（专辑页同款卡片网格）：本地歌单 + 在线歌单
+function vPlaylistsAll() {
+  const local = L.playlists;
+  const online = L.biliPlaylists;
+  const total = local.length + online.length;
+  if (!total) {
+    return `<div class="h-row"><h1>歌单</h1><span class="sub">0 个</span></div>
+      <div class="empty"><b>还没有歌单</b><br>点侧栏「＋ 新建歌单」创建，或在添加 B 站链接时选择在线歌单<br><button class="btn pri" style="margin-top:14px" onclick="uiNewPlaylist()">新建歌单</button></div>`;
+  }
+  const localCards = local.map(p => `
+    <div class="album-card" onclick="go('playlist',${p.id})">
+      <div class="cv-wrap">${cover(p.cover, p.name, 150)}</div>
+      <div class="album-meta"><div class="t">${esc(p.name)}</div>
+        <div class="a">${p.count} 首</div></div></div>`).join('');
+  const onlineCards = online.map(p => `
+    <div class="album-card" onclick="go('online',${p.id})">
+      <div class="cv-wrap">${p.cover
+        ? `<div class="cover" style="width:150px;height:150px"><img src="${p.cover}" referrerpolicy="no-referrer" loading="lazy"></div>`
+        : cover(null, p.name, 150)}</div>
+      <div class="album-meta"><div class="t">${esc(p.name)}</div>
+        <div class="a"><span class="pv-kind">在线</span>${p.count} 首</div></div></div>`).join('');
+  return `<div class="h-row"><h1>歌单</h1><span class="sub">${total} 个（本地 ${local.length} · 在线 ${online.length}）</span></div>
+    <div class="grid">${localCards}${onlineCards}</div>`;
+}
+
 function albumTracks(key) {
   return L.tracks.filter(t => t.album_key === key)
     .sort((a, b) => a.disc - b.disc || (a.track_no || 999) - (b.track_no || 999) || a.id - b.id);
