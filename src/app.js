@@ -2511,8 +2511,6 @@ async function openVideo(bvid, tid) {
 /// MSE 装载：manifest（清晰度列表）→ 双 SourceBuffer 流式 append
 async function mseStart(tid, bvid) {
   mseTeardown();
-  const port = await invoke('bili_proxy_port');
-  if (!port) throw '代理未启动';
   const manifest = tid ? await invoke('bili_media_manifest', { tid }) : { videos: [] };
   const videos = manifest.videos || [];
   // 默认清晰度：优先 480P 起步（有 32 选 32，否则选最低于 64 的，否则最高的）
@@ -2548,7 +2546,7 @@ async function mseStart(tid, bvid) {
     // 串行泵：updateend 后取下一块
     sb.addEventListener('updateend', () => msePump(kind));
     // 启动下载
-    mseFetchTrack(port, tid, kind, quality);
+    mseFetchTrack(tid, kind, quality);
   }
   // 清晰度下拉
   if (videos.length) {
@@ -2559,24 +2557,32 @@ async function mseStart(tid, bvid) {
   voTip.textContent = '缓冲中（下载完成前拖动进度受限于已缓冲区间）';
 }
 
-/// 拉取单轨：代理流 → 分块入队（msePump 消费）
-async function mseFetchTrack(port, tid, kind, quality) {
+/// 拉取单轨：bs:// 协议（http://bs.localhost）分段 Range 循环 → 分块入队。
+/// 分段 2MB：协议响应为整段字节，Range 控制单次内存；串行 await 天然限并发
+async function mseFetchTrack(tid, kind, quality) {
   const ctl = new AbortController();
   MSE.aborts.push(ctl);
-  const url = `http://127.0.0.1:${port}/bili/stream?tid=${tid}&kind=${kind}&id=${kind === 'video' ? quality : 0}`;
+  const base = convertFileSrc(`/stream?tid=${tid}&kind=${kind}&id=${kind === 'video' ? quality : 0}`, 'bs');
+  const CHUNK = 2 * 1024 * 1024;
   try {
-    const resp = await fetch(url, { signal: ctl.signal });
-    if (!resp.ok) throw `HTTP ${resp.status}`;
-    MSE.totals[kind] = +(resp.headers.get('content-length') || 0);
-    const reader = resp.body.getReader();
+    let pos = 0, total = 0;
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
       if (!MSE || MSE.sbs[kind] == null) return; // 已被清理
-      MSE.bytes[kind] = (MSE.bytes[kind] || 0) + value.byteLength;
-      MSE.queues[kind].push(value);
+      const resp = await fetch(base, { headers: { Range: `bytes=${pos}-${pos + CHUNK - 1}` }, signal: ctl.signal });
+      if (!resp.ok) throw `HTTP ${resp.status}`;
+      const cr = resp.headers.get('content-range') || '';
+      const m = cr.match(/\/(\d+)$/);
+      if (m) total = +m[1];
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      if (!buf.length) break;
+      if (!MSE || MSE.sbs[kind] == null) return;
+      MSE.bytes[kind] = (MSE.bytes[kind] || 0) + buf.byteLength;
+      MSE.totals[kind] = total;
+      MSE.queues[kind].push(buf);
       msePump(kind);
       mseBufLabel();
+      pos += buf.byteLength;
+      if (total && pos >= total) break;
     }
     MSE.done[kind] = true;
     msePump(kind); // 尾部 flush

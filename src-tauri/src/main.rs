@@ -3776,6 +3776,11 @@ fn show_main_window(app: &AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        // MSE 流协议：bs:// → WebView 中 http://bs.localhost/stream?...
+        // （自定义协议不走 ATS，规避 WKWebView 拦明文 http://127.0.0.1 端口的问题）
+        .register_uri_scheme_protocol("bs", |ctx, request| {
+            bili_proxy::handle_protocol(ctx.app_handle(), request)
+        })
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
             // 后台播放（设置 → 功能开关，默认关）：开启时点关闭钮 = 隐藏窗口继续播放
@@ -3864,7 +3869,6 @@ fn main() {
             app.manage(bp);
             spawn_bili_ticker(app.handle().clone());
             spawn_bili_subscriber(app.handle().clone());
-            bili_proxy::start(db::db_path(app.handle()));
             // 恢复上次播放上下文（队列/曲目/音量/位置；不自动开播，点播放键从上次位置继续）
             let sess_path = db::db_path(app.handle()).with_file_name("session.json");
             if let Ok(text) = std::fs::read_to_string(&sess_path) {
@@ -4264,7 +4268,6 @@ fn main() {
             get_bili_enabled,
             set_bili_enabled,
             bili_proxy::bili_media_manifest,
-            bili_proxy::bili_proxy_port,
             bili_stop,
             bili_next,
             bili_prev,
