@@ -2927,6 +2927,7 @@ async function biliAddGo(targetPid) {
 /* ================= 播放 ================= */
 async function playList(ids, start) {
   state.src = 'local'; // 本地管线接管播放条（B 站管线由 rust 侧互斥停止）
+  syncVideoBtn(); // 视频按钮随音源隐藏
   state.queue = ids.map(trackById).filter(Boolean); // 队列快照（前端持有，事件驱动 index）
   try { await invoke('play_tracks', { ids, start }); }
   catch (e) { toast(String(e), 'err'); }
@@ -3830,6 +3831,13 @@ async function doRemoveRoot(path, btn) {
     // MSE 视频开着时播放条由视频事件驱动（音乐已静音，其状态不覆盖视频显示）
     if (videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none') return;
     const p = e.payload;
+    // 停止态（队列清空/退出播放）：清当前曲信息并隐藏视频按钮
+    if (p.tid < 0 && state.biliNow) {
+      state.biliNow = null;
+      lastNpId = null;
+      syncVideoBtn();
+      return;
+    }
     state.playing = p.playing;
     state.t = p.positionMs / 1000;
     state.dur = p.durationMs / 1000;
