@@ -2359,6 +2359,7 @@ async function loadOnlineView() {
         <div class="ar">${esc(t.upper || '—')}</div>
         <div class="ar" style="color:var(--tx2);font-size:12px">${t.pubdate ? fmtDate(t.pubdate) : '—'}</div>
         <div class="du"><span class="dt">${fmt(t.duration)}</span><span class="ops">
+          <button class="icobtn" title="看视频（B站官方播放器，不自动连播）" onclick="event.stopPropagation();openVideo('${t.bvid}')">视频</button>
           ${t.cached ? '' : `<button class="icobtn" title="缓存音频（仅音乐，不含视频画面；缓存后断网可播）" onclick="event.stopPropagation();biliCacheTrack(${t.id})">⤓</button>`}
           <button class="icobtn" title="在当前歌单隐藏（其他歌单不受影响）" onclick="event.stopPropagation();biliHide(${t.id},true)">隐藏</button>
         </span></div></div>`).join('');
@@ -2397,6 +2398,31 @@ function biliSortBy(key) {
     s.key = key; s.dir = 1;
   }
   loadOnlineView();
+}
+
+/* ================= 视频模式（B站官方外链播放器覆盖层） =================
+/// 官方嵌入接口（player.bilibili.com）无 Referer 问题；iframe 音频走 WebView
+/// 自身输出——打开前必须暂停音乐管线防叠音，关闭后从暂停点继续（Pause 保留进度）。
+/// 已知限制：不自动连播、画质/弹幕由 B 站侧控制。 */
+let videoWasPlaying = false; // 打开覆盖层时音乐是否在播（关闭后据此恢复）
+function openVideo(bvid) {
+  if (!bvid) return;
+  videoWasPlaying = state.src === 'bili' && state.playing;
+  if (videoWasPlaying) invoke('bili_toggle_play').catch(() => {});
+  videoFrame.src = `https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&danmaku=1&autoplay=1&page=1`;
+  videoOverlay.style.display = '';
+}
+/// 播放条「看视频」按钮：仅 B 站在线曲有 bvid 时显示
+function syncVideoBtn() {
+  const b = document.getElementById('btnVideo');
+  if (b) b.hidden = !(state.src === 'bili' && state.biliNow?.bvid);
+}
+function closeVideo() {
+  if (videoOverlay.style.display === 'none') return;
+  videoOverlay.style.display = 'none';
+  videoFrame.src = 'about:blank'; // 断 iframe 停止播放释放资源
+  if (videoWasPlaying && state.src === 'bili') invoke('bili_toggle_play').catch(() => {});
+  videoWasPlaying = false;
 }
 
 async function biliCacheTrack(tid) {
@@ -3323,6 +3349,8 @@ async function doRemoveRoot(path, btn) {
     // 失败：常驻不消失 + 可复制（便于报障），手动 ✕ 关闭
     toast('事件监听注册失败（时间轴/歌词将不可用）: ' + e, 'err', { sticky: true, copy: true });
   }
+  // 视频覆盖层：Esc 关闭（音乐从暂停点继续）
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeVideo(); });
   PROVIDERS = await invoke('get_providers');
   // 页面 reload / 重启后的音源对齐：B 站管线若仍有当前曲（恢复态或仍在播），
   // 前端 activeSource 切到 bili 并拉取歌单详情填充播放条，避免"声音是 B 站、显示是本地"
@@ -3338,10 +3366,11 @@ async function doRemoveRoot(path, btn) {
         BILI_DETAIL = await invoke('bili_playlist_detail', { pid: bs.pid }).catch(() => null);
         const t = BILI_DETAIL?.tracks?.find(x => x.id === bs.tid);
         state.biliNow = t
-          ? { tid: bs.tid, title: t.title, cover: t.cover, upper: t.upper }
-          : { tid: bs.tid, title: '在线曲目', cover: null, upper: null };
+          ? { tid: bs.tid, title: t.title, cover: t.cover, upper: t.upper, bvid: t.bvid }
+          : { tid: bs.tid, title: '在线曲目', cover: null, upper: null, bvid: null };
       }
       syncBar();
+      syncVideoBtn();
     }
   } catch { /* 命令不存在或无状态时静默 */ }
   await refresh();
@@ -3383,9 +3412,10 @@ async function doRemoveRoot(path, btn) {
     // 标题/封面从当前详情缓存取（详情页打开时），兜底用事件内标题
     const found = BILI_DETAIL?.tracks?.find(x => x.id === tid);
     state.biliNow = found
-      ? { tid, title: found.title, cover: found.cover, upper: found.upper }
-      : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null };
+      ? { tid, title: found.title, cover: found.cover, upper: found.upper, bvid: found.bvid }
+      : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null, bvid: null };
     lastNpId = null; // 强制重绘播放条
+    syncVideoBtn();
     if (state.view === 'online') loadOnlineView(); // 刷新行高亮
   });
   listen('bili-track-error', e => {
