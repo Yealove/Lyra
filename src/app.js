@@ -2438,7 +2438,7 @@ async function loadOnlineView() {
         <div class="ar">${esc(t.upper || '—')}</div>
         <div class="ar" style="color:var(--tx2);font-size:12px">${t.pubdate ? fmtDate(t.pubdate) : '—'}</div>
         <div class="du"><span class="dt">${fmt(t.duration)}</span><span class="ops">
-          <button class="icobtn" title="看视频（B站官方播放器，不自动连播）" onclick="event.stopPropagation();openVideo('${t.bvid}')">视频</button>
+          <button class="icobtn" title="看视频（MSE 播放，画质随登录态）" onclick="event.stopPropagation();openVideo('${t.bvid}', ${t.id})">视频</button>
           ${t.cached ? '' : `<button class="icobtn" title="缓存音频（仅音乐，不含视频画面；缓存后断网可播）" onclick="event.stopPropagation();biliCacheTrack(${t.id})">⤓</button>`}
           <button class="icobtn" title="在当前歌单隐藏（其他歌单不受影响）" onclick="event.stopPropagation();biliHide(${t.id},true)">隐藏</button>
         </span></div></div>`).join('');
@@ -2479,33 +2479,205 @@ function biliSortBy(key) {
   loadOnlineView();
 }
 
-/* ================= 视频模式（B站官方外链播放器覆盖层） =================
-/// 官方嵌入接口（player.bilibili.com）无 Referer 问题；iframe 音频走 WebView
-/// 自身输出——打开前必须暂停音乐管线防叠音，关闭后从暂停点继续（Pause 保留进度）。
-/// 已知限制：不自动连播、画质/弹幕由 B 站侧控制。 */
+/* ================= 视频模式（MSE 自建播放器 + iframe 回退） =================
+/// 本地代理（Rust 127.0.0.1，注入 Referer/SESSDATA）→ fetch 双轨流 →
+/// MediaSource 双 SourceBuffer（video avc1 + audio mp4a）喂 <video>。
+/// 画质随登录态解锁（区别于 iframe 官方播放器的游客 360P）。
+/// 视频自带音频轨——打开前必须暂停音乐管线防叠音，关闭后从暂停点继续。 */
 let videoWasPlaying = false; // 打开覆盖层时音乐是否在播（关闭后据此恢复）
-function openVideo(bvid) {
+let MSE = null; // { ms, sbs, queues, aborts, done, tid, bvid, videos, quality, bytes, totals }
+
+async function openVideo(bvid, tid) {
   if (!bvid) return;
-  // 与歌词页互斥（歌词 z-index 更高会压住视频）
+  MSE_BVID_CACHE = bvid;
   if (lyrics.classList.contains('open')) toggleLyrics();
   videoWasPlaying = state.src === 'bili' && state.playing;
-  // 无条件暂停（防叠音）：音乐可能仍在 resolve 加载中（playing 尚为 false），
-  // 此刻的 Pause 可能被稍后到达的 Play 覆盖——由 bili-track-loaded 兜底再暂停
   invoke('bili_pause').catch(() => {});
-  videoFrame.src = `https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&danmaku=1&autoplay=1&page=1`;
   videoOverlay.style.display = '';
+  videoFrame.style.display = 'none';
+  videoFrame.src = 'about:blank';
+  mseVideo.style.display = '';
+  voTip.textContent = '正在解析视频流…';
+  voQualWrap.style.display = 'none';
+  voBuf.textContent = '';
+  try {
+    await mseStart(tid, bvid);
+  } catch (e) {
+    toast(`MSE 播放失败：${e}，已回退官方播放器`, 'err');
+    mseFallbackIframe();
+  }
+}
+
+/// MSE 装载：manifest（清晰度列表）→ 双 SourceBuffer 流式 append
+async function mseStart(tid, bvid) {
+  mseTeardown();
+  const port = await invoke('bili_proxy_port');
+  if (!port) throw '代理未启动';
+  const manifest = tid ? await invoke('bili_media_manifest', { tid }) : { videos: [] };
+  const videos = manifest.videos || [];
+  // 默认清晰度：优先 480P 起步（有 32 选 32，否则选最低于 64 的，否则最高的）
+  const q = videos.find(v => v.id === 32) || videos.find(v => v.id === 16)
+    || videos.filter(v => v.id <= 64).pop() || videos[0];
+  const quality = q ? q.id : 0;
+  const ms = new MediaSource();
+  const url = URL.createObjectURL(ms);
+  mseVideo.src = url;
+  MSE = { ms, sbs: {}, queues: {}, aborts: [], done: {}, tid, bvid, videos, quality, bytes: {}, totals: {} };
+  await new Promise((res, rej) => {
+    ms.addEventListener('sourceopen', res, { once: true });
+    ms.addEventListener('error', () => rej('MediaSource 打开失败'), { once: true });
+    setTimeout(() => rej('MediaSource 超时'), 5000);
+  });
+  // 双轨：video（manifest codecs）+ audio（固定 mp4a）
+  const mimes = {
+    video: q ? `video/mp4; codecs="${q.codecs}"` : null,
+    audio: 'audio/mp4; codecs="mp4a.40.2"',
+  };
+  for (const kind of ['video', 'audio']) {
+    if (!mimes[kind]) continue;
+    if (!MediaSource.isTypeSupported(mimes[kind])) {
+      if (kind === 'video') throw `不支持 ${mimes[kind]}`;
+      continue;
+    }
+    const sb = ms.addSourceBuffer(mimes[kind]);
+    MSE.sbs[kind] = sb;
+    MSE.queues[kind] = [];
+    MSE.done[kind] = false;
+    sb.mode = 'sequence';
+    sb.addEventListener('error', () => console.warn(`[mse] ${kind} error`));
+    // 串行泵：updateend 后取下一块
+    sb.addEventListener('updateend', () => msePump(kind));
+    // 启动下载
+    mseFetchTrack(port, tid, kind, quality);
+  }
+  // 清晰度下拉
+  if (videos.length) {
+    voQual.innerHTML = videos.map(v =>
+      `<option value="${v.id}" ${v.id === quality ? 'selected' : ''}>${v.quality}</option>`).join('');
+    voQualWrap.style.display = '';
+  }
+  voTip.textContent = '缓冲中（下载完成前拖动进度受限于已缓冲区间）';
+}
+
+/// 拉取单轨：代理流 → 分块入队（msePump 消费）
+async function mseFetchTrack(port, tid, kind, quality) {
+  const ctl = new AbortController();
+  MSE.aborts.push(ctl);
+  const url = `http://127.0.0.1:${port}/bili/stream?tid=${tid}&kind=${kind}&id=${kind === 'video' ? quality : 0}`;
+  try {
+    const resp = await fetch(url, { signal: ctl.signal });
+    if (!resp.ok) throw `HTTP ${resp.status}`;
+    MSE.totals[kind] = +(resp.headers.get('content-length') || 0);
+    const reader = resp.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!MSE || MSE.sbs[kind] == null) return; // 已被清理
+      MSE.bytes[kind] = (MSE.bytes[kind] || 0) + value.byteLength;
+      MSE.queues[kind].push(value);
+      msePump(kind);
+      mseBufLabel();
+    }
+    MSE.done[kind] = true;
+    msePump(kind); // 尾部 flush
+    mseMaybeEnd();
+  } catch (e) {
+    if (ctl.signal.aborted) return;
+    console.warn(`[mse] ${kind} 拉取失败:`, e);
+    toast(`视频${kind === 'video' ? '' : '音频'}流加载失败`, 'err');
+  }
+}
+
+function msePump(kind) {
+  const m = MSE;
+  if (!m || !m.sbs[kind] || m.sbs[kind].updating) return;
+  const chunk = m.queues[kind].shift();
+  if (chunk) {
+    try { m.sbs[kind].appendBuffer(chunk); } catch (e) { console.warn('[mse] append', e); }
+  }
+}
+
+function mseMaybeEnd() {
+  const m = MSE;
+  if (!m) return;
+  const all = Object.keys(m.sbs).every(k => m.done[k] && m.queues[k].length === 0);
+  if (all && m.ms.readyState === 'open') {
+    try { m.ms.endOfStream(); } catch { /* 忽略 */ }
+    voTip.textContent = '缓冲完成，可任意拖动进度';
+    voBuf.textContent = '';
+  }
+}
+
+const fmtMBs = b => (b / 1048576).toFixed(1) + 'MB';
+function mseBufLabel() {
+  const m = MSE;
+  if (!m) return;
+  const parts = Object.keys(m.bytes).map(k =>
+    `${k === 'video' ? '视频' : '音频'} ${fmtMBs(m.bytes[k])}${m.totals[k] ? '/' + fmtMBs(m.totals[k]) : ''}`);
+  voBuf.textContent = parts.join(' · ');
+}
+
+/// 切清晰度：重建（回到开头重载——MSE 简化实现）
+async function mseSwitchQuality(id) {
+  if (!MSE) return;
+  const tid = MSE.tid;
+  const t = mseVideo.currentTime;
+  mseTeardown();
+  await mseStart(tid, MSE_BVID_CACHE || null);
+  if (t > 1) {
+    const trySeek = setInterval(() => {
+      if (mseVideo.buffered.length && mseVideo.buffered.end(0) > t) {
+        mseVideo.currentTime = t;
+        clearInterval(trySeek);
+      }
+    }, 300);
+    setTimeout(() => clearInterval(trySeek), 30000);
+  }
+}
+let MSE_BVID_CACHE = null;
+
+function mseTeardown() {
+  if (MSE) {
+    MSE.aborts.forEach(a => a.abort());
+    try {
+      for (const k of Object.keys(MSE.sbs)) {
+        if (MSE.ms.readyState === 'closed') break;
+        if (!MSE.sbs[k].updating) MSE.ms.removeSourceBuffer(MSE.sbs[k]);
+      }
+    } catch { /* 忽略 */ }
+    try { MSE.ms.endOfStream(); } catch { /* 忽略 */ }
+  }
+  MSE = null;
+  mseVideo.removeAttribute('src');
+  mseVideo.load();
+}
+
+/// MSE 异常/手动回退：官方播放器（游客 360P）
+function mseFallbackIframe() {
+  const bvid = MSE?.bvid || MSE_BVID_CACHE;
+  mseTeardown();
+  mseVideo.style.display = 'none';
+  videoFrame.style.display = '';
+  voQualWrap.style.display = 'none';
+  voBuf.textContent = '';
+  voTip.textContent = 'B 站官方播放器（游客 360P）· Esc 关闭后音乐从暂停点继续';
+  if (bvid) {
+    videoFrame.src = `https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&danmaku=1&autoplay=1&page=1`;
+  }
+}
+
+function closeVideo() {
+  if (videoOverlay.style.display === 'none') return;
+  videoOverlay.style.display = 'none';
+  mseTeardown();
+  videoFrame.src = 'about:blank';
+  if (videoWasPlaying && state.src === 'bili') invoke('bili_resume').catch(() => {});
+  videoWasPlaying = false;
 }
 /// 播放条「看视频」按钮：仅 B 站在线曲有 bvid 时显示
 function syncVideoBtn() {
   const b = document.getElementById('btnVideo');
   if (b) b.hidden = !(state.src === 'bili' && state.biliNow?.bvid);
-}
-function closeVideo() {
-  if (videoOverlay.style.display === 'none') return;
-  videoOverlay.style.display = 'none';
-  videoFrame.src = 'about:blank'; // 断 iframe 停止播放释放资源
-  if (videoWasPlaying && state.src === 'bili') invoke('bili_resume').catch(() => {});
-  videoWasPlaying = false;
 }
 
 async function biliCacheTrack(tid) {
@@ -3523,12 +3695,13 @@ async function doRemoveRoot(path, btn) {
       : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null, bvid: null };
     lastNpId = null; // 强制重绘播放条
     syncVideoBtn();
-    // 视频模式下的切歌联动：iframe 跟随换视频；新曲加载后立即静音（防叠音，
-    // 同时兜底 openVideo 时"加载中的 Pause 被 Play 覆盖"的竞态），
+    // 视频模式下的切歌联动：MSE 跟随换视频（重装载）；新曲加载后立即静音
+    // （防叠音，同时兜底 openVideo 时"加载中的 Pause 被 Play 覆盖"的竞态），
     // 关闭视频后从这首继续播（用户切歌 = 想看/听这首）
     if (videoOverlay.style.display !== 'none') {
-      if (state.biliNow?.bvid) {
-        videoFrame.src = `https://player.bilibili.com/player.html?bvid=${state.biliNow.bvid}&high_quality=1&danmaku=1&autoplay=1&page=1`;
+      if (state.biliNow?.bvid && state.biliNow?.tid) {
+        MSE_BVID_CACHE = state.biliNow.bvid;
+        openVideo(state.biliNow.bvid, state.biliNow.tid);
       }
       invoke('bili_pause').catch(() => {});
       videoWasPlaying = true;

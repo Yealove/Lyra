@@ -24,6 +24,8 @@ rodio = { version = "0.20", features = ["symphonia-all", "symphonia-alac"] }
 lofty = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
 reqwest = { version = "0.12", features = ["json", "blocking"] }
+# MSE 播放器本地代理（B 站 CDN 校验 Referer，WebView <video> 不能自带 → 走本机中转）
+tiny_http = "0.12"
 tokio = { version = "1", features = ["time"] }
 notify = "6"
 souvlaki = "0.7"

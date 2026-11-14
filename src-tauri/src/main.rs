@@ -3,6 +3,7 @@
 mod audio;
 mod bili;
 mod bili_audio;
+mod bili_proxy;
 mod cache;
 mod db;
 mod lyrics;
@@ -3863,6 +3864,7 @@ fn main() {
             app.manage(bp);
             spawn_bili_ticker(app.handle().clone());
             spawn_bili_subscriber(app.handle().clone());
+            bili_proxy::start(db::db_path(app.handle()));
             // 恢复上次播放上下文（队列/曲目/音量/位置；不自动开播，点播放键从上次位置继续）
             let sess_path = db::db_path(app.handle()).with_file_name("session.json");
             if let Ok(text) = std::fs::read_to_string(&sess_path) {
@@ -4261,6 +4263,8 @@ fn main() {
             set_bili_hires,
             get_bili_enabled,
             set_bili_enabled,
+            bili_proxy::bili_media_manifest,
+            bili_proxy::bili_proxy_port,
             bili_stop,
             bili_next,
             bili_prev,

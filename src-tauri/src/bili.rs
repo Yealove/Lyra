@@ -229,6 +229,138 @@ impl BiliClient {
         Ok(a)
     }
 
+    /// playurl 拉取（resolve_audio / resolve_media / media_manifest 共用）
+    fn playurl_dash(&mut self, bvid: &str, cid: i64) -> Result<serde_json::Value, String> {
+        self.get_json(&format!(
+            "{API}/x/player/playurl?bvid={bvid}&cid={cid}&fnval=16"
+        ))
+    }
+
+    /// pagelist（cid=0 时补查）
+    fn ensure_cid(&mut self, bvid: &str, cid: i64) -> Result<i64, String> {
+        if cid > 0 {
+            return Ok(cid);
+        }
+        let data = self.get_json(&format!("{API}/x/player/pagelist?bvid={bvid}"))?;
+        data[0]["cid"]
+            .as_i64()
+            .ok_or_else(|| "获取 cid 失败（视频可能已失效）".to_string())
+    }
+
+    /// MSE 播放器：指定 kind（video/audio）+ 档位 id 的单轨解析。
+    /// video 在同档位多编码中 avc1 优先（hev1 在非 macOS WebView 解码不稳）
+    pub fn resolve_media(
+        &mut self,
+        bvid: &str,
+        cid: i64,
+        kind: &str,
+        want_id: i64,
+    ) -> Result<(i64, Vec<String>, String), String> {
+        let cid = self.ensure_cid(bvid, cid)?;
+        let data = self.playurl_dash(bvid, cid)?;
+        let dash = &data["dash"];
+        let pool: Vec<&serde_json::Value> = if kind == "video" {
+            dash["video"].as_array().map(|a| a.iter().collect()).unwrap_or_default()
+        } else {
+            let mut v: Vec<&serde_json::Value> = Vec::new();
+            for key in ["flac", "dolby"] {
+                let node = &dash[key];
+                if node.is_null() {
+                    continue;
+                }
+                if let Some(arr) = node["audio"].as_array() {
+                    v.extend(arr.iter());
+                } else if node.get("baseUrl").is_some() {
+                    v.push(node);
+                }
+            }
+            if let Some(arr) = dash["audio"].as_array() {
+                v.extend(arr.iter());
+            }
+            v.retain(|s| {
+                s["codecs"]
+                    .as_str()
+                    .map(|c| !c.starts_with("ec-3"))
+                    .unwrap_or(true)
+            });
+            v
+        };
+        // 选轨：want_id 匹配 > id 最大；同 id 时 avc1 优先
+        let pick = pool
+            .iter()
+            .filter(|s| want_id == 0 || s["id"].as_i64() == Some(want_id))
+            .max_by_key(|s| {
+                let avc = s["codecs"].as_str().map(|c| c.starts_with("avc1")).unwrap_or(false);
+                (avc, s["id"].as_i64().unwrap_or(0))
+            })
+            .or_else(|| {
+                pool.iter().max_by_key(|s| {
+                    let avc = s["codecs"].as_str().map(|c| c.starts_with("avc1")).unwrap_or(false);
+                    (avc, s["id"].as_i64().unwrap_or(0))
+                })
+            });
+        let a = pick.ok_or("无可用流（充电专属/付费/失效视频）")?;
+        let mut urls = Vec::new();
+        for u in std::iter::once(a["baseUrl"].as_str())
+            .chain(
+                a["backupUrl"]
+                    .as_array()
+                    .map(|v| v.iter().map(|x| x.as_str()))
+                    .into_iter()
+                    .flatten(),
+            )
+            .flatten()
+        {
+            if !urls.iter().any(|x: &String| x == u) {
+                urls.push(u.to_string());
+            }
+        }
+        if urls.is_empty() {
+            return Err("流地址缺失".into());
+        }
+        let codecs = a["codecs"].as_str().unwrap_or("mp4a.40.2").to_string();
+        let mime = if kind == "video" {
+            format!("video/mp4; codecs=\"{codecs}\"")
+        } else {
+            "audio/mp4; codecs=\"mp4a.40.2\"".to_string()
+        };
+        Ok((cid, urls, mime))
+    }
+
+    /// MSE 清单：视频轨（清晰度降序，avc1 优先）+ 音频轨推荐 + codecs
+    pub fn media_manifest(&mut self, bvid: &str, cid: i64) -> Result<serde_json::Value, String> {
+        let cid = self.ensure_cid(bvid, cid)?;
+        let data = self.playurl_dash(bvid, cid)?;
+        let dash = &data["dash"];
+        let mut videos: Vec<serde_json::Value> = Vec::new();
+        if let Some(arr) = dash["video"].as_array() {
+            // 同一清晰度只留 avc1（或首个）
+            let mut seen = std::collections::HashSet::new();
+            for v in arr {
+                let id = v["id"].as_i64().unwrap_or(0);
+                let avc = v["codecs"].as_str().map(|c| c.starts_with("avc1")).unwrap_or(false);
+                if !seen.contains(&id) || avc {
+                    if avc {
+                        seen.insert(id);
+                        videos.retain(|x| x["id"].as_i64() != Some(id));
+                    } else if seen.contains(&id) {
+                        continue;
+                    } else {
+                        seen.insert(id);
+                    }
+                    videos.push(serde_json::json!({
+                        "id": id,
+                        "quality": crate::bili_proxy::quality_name(id),
+                        "codecs": v["codecs"].as_str().unwrap_or("avc1"),
+                        "bandwidth": v["bandwidth"].as_u64().unwrap_or(0),
+                    }));
+                }
+            }
+        }
+        videos.sort_by(|a, b| b["id"].as_i64().unwrap_or(0).cmp(&a["id"].as_i64().unwrap_or(0)));
+        Ok(serde_json::json!({ "cid": cid, "videos": videos }))
+    }
+
     /// 音频流解析：pagelist（cid=0 时）→ playurl(fnval=16)。
     /// 返回 (cid, 候选 URL 列表按档位降序, 文件大小)。
     /// 候选含全部档位（登录时 30251 FLAC > 30280 > 30232 > 30216），
