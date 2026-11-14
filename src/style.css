@@ -133,6 +133,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei
 #center{display:flex;flex-direction:column;align-items:center;gap:7px;padding:8px 0}
 #ctrls{display:flex;align-items:center;gap:18px}
 .pbtn{background:none;border:none;color:var(--tx0);cursor:pointer;display:grid;place-items:center;padding:4px}
+.pbtn[hidden]{display:none} /* 类选择器的 display:grid 会覆盖 hidden 的 UA 样式，需显式恢复 */
 .pbtn:hover{color:var(--accent)}
 .pbtn.main{width:42px;height:42px;border-radius:50%;background:var(--accent);color:#fff}
 .pbtn.main:hover{background:#4a7ae8}
