@@ -1743,12 +1743,13 @@ async fn bili_play_one(
 async fn bili_toggle_play(app: AppHandle) {
     let (loaded, ended, playing, has_next, idx, cur_tid) = {
         let bp = app.state::<BiliPlayer>();
+        // 队列长度先落局部：元组表达式里的临时 MutexGuard 生命周期会外溢出块
+        let q_len = bp.queue.lock().unwrap().len();
         (
             bp.st.loaded.load(std::sync::atomic::Ordering::Relaxed),
             bili_audio::check_ended(&bp.st, bp.position_ms()),
             bp.st.playing.load(std::sync::atomic::Ordering::Relaxed),
-            (bp.cur_index.load(std::sync::atomic::Ordering::Relaxed) as usize)
-                < bp.queue.lock().unwrap().len(),
+            (bp.cur_index.load(std::sync::atomic::Ordering::Relaxed) as usize) < q_len,
             bp.cur_index.load(std::sync::atomic::Ordering::Relaxed),
             bp.st.cur_tid.load(std::sync::atomic::Ordering::Relaxed),
         )
@@ -1757,9 +1758,10 @@ async fn bili_toggle_play(app: AppHandle) {
         // 会话恢复后的懒加载：队列与 cur_index 已恢复（未加载），点播放从当前曲开始
         if idx >= 0 && has_next {
             let db = db::db_path(&app);
+            let app2 = app.clone();
             let r = tauri::async_runtime::spawn_blocking(move || {
-                let bp = app.state::<BiliPlayer>();
-                bili_load_and_play(&app, &db, &bp, idx)
+                let bp = app2.state::<BiliPlayer>();
+                bili_load_and_play(&app2, &db, &bp, idx)
             })
             .await;
             if let Err(e) = r.map_err(|e| e.to_string()).and_then(|r| r) {
