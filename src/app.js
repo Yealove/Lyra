@@ -69,18 +69,18 @@ function renderSide() {
       <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span><span class="cnt">${p.count}</span>
       <span class="pl-acts">
         <button title="重命名" onclick="event.stopPropagation();uiRename(${p.id})">✎</button>
-        <button title="删除" onclick="event.stopPropagation();uiDelete(${p.id})">🗑</button></span></div>`).join('');
-  // 在线歌单（B站）：独立分组，与本地歌单并排展示
-  const biliEl = document.getElementById('biliPlList');
-  if (biliEl) {
-    biliEl.innerHTML = L.biliPlaylists.map(p => `
-      <div class="nav-item pl-item ${state.view === 'online' && state.biliPid === p.id ? 'on' : ''}" onclick="go('online',${p.id})">
+        <button title="删除" onclick="event.stopPropagation();uiDelete(${p.id})">🗑</button></span></div>`).join('')
+    // 在线歌单与本地同区展示：▶ 图标 + 在线标签 + 订阅 ● + 追更 NEW 角标
+    + L.biliPlaylists.map(p => `
+      <div class="nav-item pl-item ${state.view === 'online' && state.biliPid === p.id ? 'on' : ''}" onclick="go('online',${p.id})" title="${p.subscribed ? '已订阅，自动追更' : '在线歌单（B站）'}${p.hasNew ? '，有更新' : ''}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z" fill="currentColor" stroke="none"/></svg>
-        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}${p.subscribed ? ' <span style="font-size:9px;opacity:.7" title="已订阅，自动追更">●</span>' : ''}</span><span class="cnt">${p.count}</span>
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span>
+        ${p.hasNew ? '<span class="badge b-new" style="font-size:9px;padding:0 4px;border-radius:4px">NEW</span>' : ''}
+        ${p.subscribed ? '<span style="font-size:9px;opacity:.7" title="已订阅">●</span>' : ''}
+        <span class="badge b-online" style="font-size:9px;padding:0 4px;border-radius:4px;flex:none">在线</span><span class="cnt">${p.count}</span>
         <span class="pl-acts">
           <button title="重命名" onclick="event.stopPropagation();uiBiliRename(${p.id})">✎</button>
-          <button title="删除" onclick="event.stopPropagation();uiBiliDelete(${p.id})">🗑</button></span></div>`).join('') || '<div class="muted" style="padding:2px 10px 6px;font-size:11px">暂无，点下方添加</div>';
-  }
+          <button title="删除" onclick="event.stopPropagation();uiBiliDelete(${p.id})">🗑</button></span></div>`).join('');
   const totalSec = L.tracks.reduce((n, t) => n + t.duration, 0);
 }
 function renderCrumb() {
@@ -2300,6 +2300,8 @@ async function loadOnlineView() {
   try { BILI_DETAIL = await invoke('bili_playlist_detail', { pid: state.biliPid }); }
   catch (e) { toast(String(e), 'err'); return; }
   if (state.view !== 'online') return;
+  // 后端已清 has_new（打开即已读）：同步内存并刷新侧栏角标
+  if (p?.hasNew) { p.hasNew = false; renderSide(); }
   const { playlist: pl, tracks, hiddenCount } = BILI_DETAIL;
   // 封面：合集/视频封面直连（referrerpolicy 规避 B 站图床防盗链），无封面用色块
   const col = document.getElementById('biliCollage');
@@ -3348,10 +3350,10 @@ async function doRemoveRoot(path, btn) {
     if (state.view === 'online') loadOnlineView();
   });
   listen('bili-sync-result', e => {
-    const { added, error } = e.payload;
+    const { added, error, auto } = e.payload;
     if (error) toast(`同步失败：${error}`, 'err');
     else if (added > 0) toast(`追更 ${added} 首`, 'ok');
-    else toast('已是最新', 'info');
+    else if (!auto) toast('已是最新', 'info'); // 自动轮询无更新保持静默
     refresh();
     if (state.view === 'online') loadOnlineView();
   });

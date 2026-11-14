@@ -166,10 +166,13 @@ const MIGRATIONS: &[Migration] = &[
     // v4 幂等加列：duplicate column 窄化见 run_migrations_with
     (4, "在线歌单加发布日期列",
      "ALTER TABLE bili_tracks ADD COLUMN pubdate INTEGER;"),
+    // 追更角标：订阅同步发现新视频置 1，用户打开歌单详情清零
+    (5, "在线歌单加追更角标列",
+     "ALTER TABLE bili_playlists ADD COLUMN has_new INTEGER NOT NULL DEFAULT 0;"),
 ];
 
 /// 当前程序支持的库结构版本（有迁移条目时 = 末条版本号）
-const DB_VERSION: i64 = 4;
+const DB_VERSION: i64 = 5;
 
 fn run_migrations(conn: &Connection, db_path: Option<&PathBuf>) -> Result<(), String> {
     run_migrations_with(conn, db_path.map(|p| p as &std::path::Path), MIGRATIONS, DB_VERSION)
@@ -612,6 +615,7 @@ CREATE TABLE IF NOT EXISTS bili_playlists(
   season_id INTEGER,
   subscribed INTEGER NOT NULL DEFAULT 0,
   last_synced_at INTEGER NOT NULL DEFAULT 0,
+  has_new INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );

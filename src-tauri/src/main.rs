@@ -1249,6 +1249,68 @@ fn bili_load_and_play(
     Ok(())
 }
 
+/// 订阅自动追更轮询：启动延迟 30s，对 subscribed=1 歌单顺序同步（间隔 1s），
+/// 之后每 6h 一轮。连续 3 轮全失败则本 session 停轮询（风控降频）。
+/// config.json 的 bili_auto_sync=false 可关（默认开，设置页 UI 随 P1.5 补）
+fn spawn_bili_subscriber(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("lyra-bili-subscriber".into())
+        .spawn(move || {
+            let db_path = db::db_path(&app);
+            let mut fail_rounds = 0u32;
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            loop {
+                // 设置开关（每次轮询前读，改配置即生效）
+                let auto_on = read_cfg(&app)["bili_auto_sync"].as_bool().unwrap_or(true);
+                if auto_on {
+                    let pids: Vec<i64> = rusqlite::Connection::open(&db_path)
+                        .ok()
+                        .and_then(|c| {
+                            c.prepare("SELECT id FROM bili_playlists WHERE subscribed=1 AND season_id IS NOT NULL")
+                                .and_then(|mut s| {
+                                    s.query_map([], |r| r.get(0))
+                                        .map(|rows| rows.filter_map(|x| x.ok()).collect())
+                                })
+                                .ok()
+                        })
+                        .unwrap_or_default();
+                    if !pids.is_empty() {
+                        let mut ok = 0usize;
+                        for pid in &pids {
+                            let mut client = match bili::BiliClient::new() {
+                                Ok(c) => c,
+                                Err(_) => break,
+                            };
+                            // 复用 10 分钟防抖语义之外的独立通道：直接调数据层（绕过命令防抖，
+                            // 轮询间隔本身远大于防抖窗口）
+                            if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+                                let added =
+                                    bili::sync_playlist(&conn, &mut client, *pid, &|_, _| {})
+                                        .unwrap_or(0);
+                                ok += 1;
+                                if added > 0 {
+                                    // 有新增 → 通知前端（toast 追更 + 侧栏 NEW 角标数据源）
+                                    let _ = app.emit(
+                                        "bili-sync-result",
+                                        serde_json::json!({ "pid": pid, "added": added, "auto": true }),
+                                    );
+                                }
+                            }
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                        }
+                        fail_rounds = if ok == 0 { fail_rounds + 1 } else { 0 };
+                        if fail_rounds >= 3 {
+                            eprintln!("[lyra-bili] 订阅轮询连续失败，本 session 停止");
+                            return;
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
+            }
+        })
+        .ok();
+}
+
 /// B 站播放 ticker：500ms 上报 bili-state；错误/播完自动推进队列（连败 3 次停止）
 fn spawn_bili_ticker(app: AppHandle) {
     std::thread::Builder::new()
@@ -1419,7 +1481,10 @@ fn bili_list_playlists(db: State<'_, Mutex<Db>>) -> Vec<bili::BiliPlaylist> {
 
 #[tauri::command]
 fn bili_playlist_detail(db: State<'_, Mutex<Db>>, pid: i64) -> Result<serde_json::Value, String> {
-    bili::playlist_detail(&db.lock().unwrap().0, pid).ok_or_else(|| "歌单不存在".into())
+    let g = db.lock().unwrap();
+    let d = bili::playlist_detail(&g.0, pid).ok_or_else(|| "歌单不存在".to_string())?;
+    bili::clear_new(&g.0, pid); // 打开详情即已读，清追更角标
+    Ok(d)
 }
 
 #[tauri::command]
@@ -3498,6 +3563,7 @@ fn main() {
             );
             app.manage(bp);
             spawn_bili_ticker(app.handle().clone());
+            spawn_bili_subscriber(app.handle().clone());
             // 恢复上次播放上下文（队列/曲目/音量/位置；不自动开播，点播放键从上次位置继续）
             let sess_path = db::db_path(app.handle()).with_file_name("session.json");
             if let Ok(text) = std::fs::read_to_string(&sess_path) {

@@ -345,6 +345,8 @@ pub struct BiliPlaylist {
     pub cover: Option<String>,
     pub season_id: Option<i64>,
     pub subscribed: bool,
+    /// 追更角标：订阅同步发现新视频置位，打开详情页清零
+    pub has_new: bool,
     pub count: i64,
 }
 
@@ -363,7 +365,7 @@ pub struct BiliTrack {
 
 pub fn list_playlists(conn: &Connection) -> Vec<BiliPlaylist> {
     conn.prepare(
-        "SELECT p.id, p.name, p.cover, p.season_id, p.subscribed, COUNT(t.id)
+        "SELECT p.id, p.name, p.cover, p.season_id, p.subscribed, p.has_new, COUNT(t.id)
          FROM bili_playlists p
          LEFT JOIN bili_tracks t ON t.playlist_id=p.id AND t.hidden=0
          GROUP BY p.id ORDER BY p.created_at",
@@ -376,12 +378,18 @@ pub fn list_playlists(conn: &Connection) -> Vec<BiliPlaylist> {
                 cover: r.get(2)?,
                 season_id: r.get(3)?,
                 subscribed: r.get::<_, i64>(4)? != 0,
-                count: r.get(5)?,
+                has_new: r.get::<_, i64>(5)? != 0,
+                count: r.get(6)?,
             })
         })
         .map(|rows| rows.filter_map(|x| x.ok()).collect())
     })
     .unwrap_or_default()
+}
+
+/// 打开详情页清追更角标
+pub fn clear_new(conn: &Connection, pid: i64) {
+    let _ = conn.execute("UPDATE bili_playlists SET has_new=0 WHERE id=?1", [pid]);
 }
 
 /// 歌单详情（hidden=0 的曲目；附带 hidden_count 供折叠入口）
@@ -628,8 +636,10 @@ pub fn sync_playlist(
         }
     }
     let _ = conn.execute(
-        "UPDATE bili_playlists SET last_synced_at=?1, updated_at=?1 WHERE id=?2",
-        rusqlite::params![now(), pid],
+        "UPDATE bili_playlists SET last_synced_at=?1, updated_at=?1,
+            has_new = CASE WHEN ?2 > 0 THEN 1 ELSE has_new END
+         WHERE id=?3",
+        rusqlite::params![now(), added as i64, pid],
     );
     Ok(added)
 }
