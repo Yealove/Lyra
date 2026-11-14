@@ -2503,6 +2503,7 @@ async function openVideo(bvid, tid) {
   if (lyrics.classList.contains('open')) toggleLyrics();
   videoWasPlaying = state.src === 'bili' && state.playing;
   invoke('bili_pause').catch(() => {});
+  lastNpId = null; syncBar(); // 立即切换到「视频播放中」标识
   // 音量显示切到视频独立音量（关闭时恢复音乐音量），气泡/图标一致
   state._musicVol = state.volume;
   if (MSE_VIDEO_VOL != null) state.volume = MSE_VIDEO_VOL;
@@ -2769,6 +2770,7 @@ function closeVideo() {
     state._musicVol = null;
     updateVolIcon(state.volume);
   }
+  lastNpId = null; syncBar(); // 恢复「在线歌单」标识
   videoWasPlaying = false;
 }
 /// 播放条「看视频」按钮：仅 B 站在线曲有 bvid 时显示
@@ -3164,11 +3166,18 @@ function syncBar() {
     lastNpId = nid;
     if (state.src === 'bili' && state.biliNow) {
       const b = state.biliNow;
+      // 视频播放中与在线音乐是两种状态：徽标与副标题明确区分
+      const videoOn = videoOverlay.style.display !== 'none';
+      const isMse = mseVideo.style.display !== 'none';
       npCover.innerHTML = b.cover
         ? `<div class="cover" style="width:56px;height:56px;border-radius:8px;opacity:${b.loading ? .55 : 1}"><img src="${b.cover}" loading="lazy" referrerpolicy="no-referrer"></div>`
         : cover(null, b.title, 56, 8);
-      npTitle.innerHTML = `${esc(b.title)}${b.loading ? ' <span class="muted" style="font-size:11px">⏳ 加载中…</span>' : ''} <span class="badge b-online" title="B站在线歌单曲目">B站</span>`;
-      npArtist.textContent = `在线歌单${b.upper ? ' · UP：' + b.upper : ''}`;
+      npTitle.innerHTML = `${esc(b.title)}${b.loading ? ' <span class="muted" style="font-size:11px">⏳ 加载中…</span>' : ''} ${videoOn
+        ? '<span class="badge b-video" title="视频播放中">视频</span>'
+        : ' <span class="badge b-online" title="B站在线歌单曲目">B站</span>'}`;
+      npArtist.textContent = videoOn
+        ? (isMse ? '视频播放中 · 进度即视频进度' : '视频播放中 · B 站官方播放器')
+        : `在线歌单${b.upper ? ' · UP：' + b.upper : ''}`;
     } else {
       npCover.innerHTML = t ? cover(t.cover, t.album, 56, 8) : cover(null, '好好听歌', 56, 8);
       npTitle.textContent = t ? t.title : '—';
