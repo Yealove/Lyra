@@ -32,6 +32,10 @@ rand = "0.8"
 # 高质量 sinc 重采样（替代 rodio 线性插值，Hi-Res/变速场景保真）
 rubato = "0.16"
 
+[dev-dependencies]
+# 诊断用：直接操作 symphonia 验证 seek 落点（正常构建不含）
+symphonia = { version = "0.5", features = ["isomp4", "aac"] }
+
 [profile.release]
 strip = true
 lto = true

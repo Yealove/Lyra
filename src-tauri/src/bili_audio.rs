@@ -460,6 +460,60 @@ mod tests {
         assert!(fed > 0, "sink 未消费任何样本：解码链断（时间轴假走的根因）");
     }
 
+    /// 诊断：symphonia 对 B 站 m4s 的 seek 落点。
+    /// cargo test diag_seek -- --ignored --nocapture
+    /// 期望 seek(60s) 后 actual_ts ≈ 60*tb；若 ≈0 则 seek 落回文件头
+    /// （"点中间从头播"的根因），需自行按 sidx 定位或降级顺序解码
+    #[test]
+    #[ignore]
+    fn diag_seek_landing() {
+        use symphonia::core::formats::{SeekMode, SeekTo};
+        use symphonia::core::io::MediaSourceStream;
+        use symphonia::core::probe::Hint;
+        use symphonia::core::units::Time;
+
+        let dir = std::path::PathBuf::from(env!("HOME"))
+            .join("Library/Application Support/com.lyra.player/bili_cache");
+        let file = std::fs::read_dir(&dir)
+            .ok()
+            .and_then(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .find(|p| p.extension().map(|x| x == "m4s").unwrap_or(false)
+                        && probe_file_decodes(p))
+            })
+            .expect("缓存目录无可用 m4s（先播一首在线曲）");
+        println!("file = {}", file.display());
+
+        let f = std::fs::File::open(&file).unwrap();
+        let mss = MediaSourceStream::new(Box::new(f), Default::default());
+        let mut hint = Hint::new();
+        hint.with_extension("m4s");
+        let mut format = symphonia::default::get_probe()
+            .format(&hint, mss, &Default::default(), &Default::default())
+            .expect("probe")
+            .format;
+        for t in format.tracks() {
+            println!("track id={:?} tb={:?} n_frames={:?} dur={:?}",
+                t.id, t.codec_params.time_base, t.codec_params.n_frames,
+                t.codec_params.time_base.map(|tb| tb.calc_time(t.codec_params.n_frames.unwrap_or(0))));
+        }
+        let pkt = format.next_packet().unwrap();
+        println!("first packet ts={} dur={}", pkt.ts, pkt.dur);
+
+        let tgt = Time::new(60, 0.0);
+        match format.seek(SeekMode::Accurate, SeekTo::Time { time: tgt, track_id: None }) {
+            Ok(s) => {
+                println!("seeked required_ts={} actual_ts={}", s.required_ts, s.actual_ts);
+                match format.next_packet() {
+                    Ok(p) => println!("post-seek first packet ts={} (期望≈60s 对应 ts)", p.ts),
+                    Err(e) => println!("post-seek next_packet err: {e}"),
+                }
+            }
+            Err(e) => println!("seek err: {e}"),
+        }
+    }
+
     /// 批量体检全部缓存文件：cargo test real_cache_check -- --ignored --nocapture
     #[test]
     #[ignore]
