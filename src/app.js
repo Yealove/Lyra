@@ -2717,6 +2717,16 @@ function mseFallbackIframe() {
   openVideoIframe(MSE?.bvid || MSE_BVID_CACHE);
 }
 
+/// WebView 内登录 B 站：iframe 官方播放器获得登录态（高清画质）。
+/// Cookie 由 WKWebView/WebView2 持久化，登录一次长期有效（独立于
+/// 音乐模式的 SESSDATA 配置——那个走 Rust 侧请求头）
+function biliLoginModal() {
+  modal('登录 B 站（官方播放器高清画质）',
+    `<iframe src="https://passport.bilibili.com/login.html" style="width:100%;height:440px;border:0;border-radius:8px;background:#fff"></iframe>
+     <p class="desc" style="margin-top:10px;line-height:1.7">登录后本应用会记住 Cookie：<b>官方播放器</b>即可使用账号的画质档位（大会员可到 1080P+/4K）。仅影响视频播放器，与音乐模式互不干扰；登录态保存在本机 WebView 存储中。</p>`,
+    `<span style="flex:1"></span><button class="btn" onclick="closeModal()">完成</button>`, true);
+}
+
 function closeVideo() {
   if (videoOverlay.style.display === 'none') return;
   videoOverlay.style.display = 'none';

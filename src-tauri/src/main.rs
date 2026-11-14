@@ -3910,10 +3910,19 @@ fn show_main_window(app: &AppHandle) {
 
 fn main() {
     tauri::Builder::default()
-        // MSE 流协议：bs:// → WebView 中 http://bs.localhost/stream?...
+        // MSE 流协议：bs:// → WebView 中 bs://localhost/stream?...
         // （自定义协议不走 ATS，规避 WKWebView 拦明文 http://127.0.0.1 端口的问题）
-        .register_uri_scheme_protocol("bs", |ctx, request| {
-            bili_proxy::handle_protocol(ctx.app_handle(), request)
+        // **必须异步**：同步协议 handler 在主线程回调，resolve+拉流（1-3s/段）
+        // 会冻结整个 UI——MSE 分段请求连续打进时全局卡顿的根因
+        .register_asynchronous_uri_scheme_protocol("bs", |_ctx, request, responder| {
+            let app = _ctx.app_handle().clone();
+            std::thread::Builder::new()
+                .name("lyra-bs-proto".into())
+                .spawn(move || {
+                    let resp = bili_proxy::handle_protocol(&app, request);
+                    responder.respond(resp);
+                })
+                .ok();
         })
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
