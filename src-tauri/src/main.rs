@@ -1948,6 +1948,15 @@ fn set_bili_hires(app: AppHandle, sessdata: String) -> Result<(), String> {
     let p = db::db_path(&app).with_file_name("config.json");
     std::fs::write(&p, cfg.to_string()).map_err(|e| format!("写入配置失败: {e}"))?;
     bili::set_sessdata(&sd);
+    // 同步注入 WebView cookie（iframe 官方播放器获得/失去登录态，后台线程执行）
+    let app2 = app.clone();
+    std::thread::Builder::new()
+        .name("lyra-cookie-sync".into())
+        .spawn(move || match sync_bilibili_webview_cookie(&app2) {
+            Ok(msg) => eprintln!("[lyra-bili] WebView cookie: {msg}"),
+            Err(e) => eprintln!("[lyra-bili] WebView cookie 注入失败: {e}"),
+        })
+        .ok();
     Ok(())
 }
 
@@ -2173,6 +2182,271 @@ async fn bili_prev(app: AppHandle) -> Result<(), String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 视频窗口相对主窗口内容区的位置尺寸（逻辑像素）——主窗口移动时据此重定位
+static VIDEO_RECT: Mutex<Option<(f64, f64, f64, f64)>> = Mutex::new(None);
+
+/// 视频窗口的绝对位置：主窗口内容区左上角（物理）+ 相对偏移*scale
+fn video_window_pos(app: &AppHandle) -> Option<(f64, f64)> {
+    let rect = (*VIDEO_RECT.lock().unwrap())?;
+    let main = app.get_webview_window("main")?;
+    let origin = main.inner_position().ok()?;
+    let scale = main.scale_factor().ok()?;
+    Some((
+        (origin.x as f64 + rect.0 * scale) / scale,
+        (origin.y as f64 + rect.1 * scale) / scale,
+    ))
+}
+
+/// 打开官方播放窗口（顶层导航：同站请求，cookie 必然携带，不受 WebKit
+/// 跨站 iframe 限制；画质随登录态）。rect 为相对主窗口内容区的逻辑坐标。
+#[tauri::command]
+async fn bili_video_open(
+    app: AppHandle,
+    bvid: String,
+    page: i64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Result<(), String> {
+    *VIDEO_RECT.lock().unwrap() = Some((x, y, w, h));
+    let main = app.get_webview_window("main").ok_or("主窗口不存在")?;
+    let origin = main.inner_position().map_err(|e| e.to_string())?;
+    let scale = main.scale_factor().map_err(|e| e.to_string())?;
+    // 官方外链播放器（纯播放器页面：无推荐/评论/页头，最接近内嵌体验）。
+    // 顶层窗口携带 .bilibili.com 的 SESSDATA → 画质随登录态解锁
+    let url = format!(
+        "https://player.bilibili.com/player.html?bvid={bvid}&page={page}&high_quality=1&danmaku=1&autoplay=1"
+    );
+    let url = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
+    // 已存在则复用（勿 close：CloseRequested 与销毁是异步的，立刻重建会撞 label）
+    if let Some(old) = app.get_webview_window("bili-video") {
+        let _ = old.navigate(url);
+        let _ = old.set_size(tauri::LogicalSize::new(w, h));
+        let _ = old.set_position(tauri::LogicalPosition::new(
+            (origin.x as f64 + x * scale) / scale,
+            (origin.y as f64 + y * scale) / scale,
+        ));
+        let _ = old.show();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(&app, "bili-video", tauri::WebviewUrl::External(url))
+        .title("Lyra 视频")
+        .decorations(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .parent(&main)
+        .map_err(|e| e.to_string())?
+        .inner_size(w, h)
+        .position(
+            (origin.x as f64 + x * scale) / scale,
+            (origin.y as f64 + y * scale) / scale,
+        )
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 更新视频窗口位置尺寸（前端布局变化：resize/侧栏折叠等）
+#[tauri::command]
+fn bili_video_bounds(app: AppHandle, x: f64, y: f64, w: f64, h: f64) {
+    *VIDEO_RECT.lock().unwrap() = Some((x, y, w, h));
+    if let Some(win) = app.get_webview_window("bili-video") {
+        if let Some((px, py)) = video_window_pos(&app) {
+            let _ = win.set_position(tauri::LogicalPosition::new(px, py));
+        }
+        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+    }
+}
+
+#[tauri::command]
+fn bili_video_close(app: AppHandle) {
+    *VIDEO_RECT.lock().unwrap() = None;
+    if let Some(win) = app.get_webview_window("bili-video") {
+        // destroy 立即销毁：close() 会走 CloseRequested（可能被后台播放逻辑
+        // hide 或因异步延迟导致随后 open 撞 label）
+        let _ = win.destroy();
+    }
+}
+
+/// 应用内登录 B 站：打开 www.bilibili.com 顶层窗口供扫码登录，
+/// 轮询 WebView cookie 出现 SESSDATA 即回填配置并关闭窗口
+/// （视频窗口与音乐模式共用同一 cookie store / 配置）
+#[tauri::command]
+async fn bili_login_open(app: AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("bili-login") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let url = "https://www.bilibili.com"
+        .parse::<tauri::Url>()
+        .map_err(|e| e.to_string())?;
+    tauri::WebviewWindowBuilder::new(&app, "bili-login", tauri::WebviewUrl::External(url))
+        .title("登录 B 站（扫码后自动完成）")
+        .inner_size(520.0, 720.0)
+        .build()
+        .map_err(|e| e.to_string())?;
+    // 轮询登录结果（读 cookie 必须在非主线程：Windows 会死锁）
+    let app2 = app.clone();
+    std::thread::Builder::new()
+        .name("lyra-bili-login".into())
+        .spawn(move || {
+            for _ in 0..200 {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                let Some(win) = app2.get_webview_window("bili-login") else { return };
+                let found = win
+                    .cookies()
+                    .ok()
+                    .and_then(|cs| {
+                        cs.iter()
+                            .find(|c| {
+                                c.name() == "SESSDATA"
+                                    && c.domain().map(|d| d.contains("bilibili")).unwrap_or(false)
+                                    && !c.value().is_empty()
+                            })
+                            .map(|c| c.value().to_string())
+                    });
+                if let Some(sd) = found {
+                    // 回填配置 + 内存（音乐模式立即生效；视频窗口本就在同一 cookie store）
+                    let mut cfg = read_cfg(&app2);
+                    cfg["bili_sessdata"] = serde_json::json!(sd);
+                    if let Ok(s) = serde_json::to_string(&cfg) {
+                        let _ = std::fs::write(db::db_path(&app2).with_file_name("config.json"), s);
+                    }
+                    bili::set_sessdata(&sd);
+                    let _ = win.destroy();
+                    // 已打开的视频窗口重新加载，让播放器以登录态重新请求画质
+                    if let Some(vw) = app2.get_webview_window("bili-video") {
+                        let _ = vw.eval("location.reload()");
+                    }
+                    let _ = app2.emit("bili-login-ok", serde_json::json!({ "ok": true }));
+                    eprintln!("[lyra-bili] 登录成功，SESSDATA 已回填");
+                    return;
+                }
+            }
+            eprintln!("[lyra-bili] 登录窗口超时未检测到 SESSDATA");
+        })
+        .ok();
+    Ok(())
+}
+
+/// 清除登录状态：删 WebView 的 bilibili cookie（SESSDATA 等）+ 清配置 +
+/// 关闭登录窗口。用于切换账号/回到未登录态测试
+#[tauri::command]
+async fn bili_logout(app: AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::webview::Cookie;
+        // 1) WebView cookie：**所有** bilibili 域 cookie 逐个删除（不挑名字——
+        //    登录态相关 cookie 众多，挑名字容易漏；domain/path 用读回的原值匹配）
+        let mut removed = 0usize;
+        let mut left = 0usize;
+        if let Some(wv) = app.get_webview_window("main") {
+            let existing = wv.cookies().unwrap_or_default();
+            let is_bili = |c: &Cookie<'static>| {
+                c.domain().map(|d| d.contains("bilibili")).unwrap_or(false)
+            };
+            for c in existing.iter().filter(|c| is_bili(c)) {
+                let mut del = Cookie::new(c.name().to_string(), "");
+                if let Some(d) = c.domain() {
+                    del.set_domain(d.to_string());
+                }
+                if let Some(p) = c.path() {
+                    del.set_path(p.to_string());
+                }
+                if wv.delete_cookie(del).is_ok() {
+                    removed += 1;
+                }
+            }
+            // 读回验证：仍有残留说明平台侧删除未生效（需 clear_all 兜底）
+            left = wv
+                .cookies()
+                .map(|cs| cs.iter().filter(|c| is_bili(c)).count())
+                .unwrap_or(0);
+            eprintln!("[lyra-bili] 清除登录：删除 {removed} 个，剩余 {left} 个 bilibili cookie");
+            if left > 0 {
+                // 兜底：清空该 WebView 的全部浏览数据（cookie/localStorage/缓存）。
+                // 注意会一并清掉本应用前端偏好（lyra.*）——仅删除失败时走到这里
+                eprintln!("[lyra-bili] cookie 未删净，清空 WebView 浏览数据兜底");
+                let _ = wv.clear_all_browsing_data();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let after = wv
+                    .cookies()
+                    .map(|cs| cs.iter().filter(|c| is_bili(c)).count())
+                    .unwrap_or(0);
+                eprintln!("[lyra-bili] 清空浏览数据后剩余 {after} 个 bilibili cookie");
+            }
+        }
+        // 2) 配置与内存
+        let mut cfg = read_cfg(&app);
+        if let Some(m) = cfg.as_object_mut() {
+            m.remove("bili_sessdata");
+        }
+        if let Ok(sj) = serde_json::to_string(&cfg) {
+            let _ = std::fs::write(db::db_path(&app).with_file_name("config.json"), sj);
+        }
+        bili::set_sessdata("");
+        // 3) 标记：下次启动（WebView 创建前）删除 WebKit 数据目录——
+        //    WKHTTPCookieStore.deleteCookie 实测删不掉 HttpOnly cookie（删 16 剩 16）
+        let marker = db::db_path(&app).with_file_name(".clear_webkit");
+        let _ = std::fs::write(&marker, b"1");
+        // 4) 关掉登录/视频窗口，下次打开重新以游客态请求
+        if let Some(w) = app.get_webview_window("bili-login") {
+            let _ = w.destroy();
+        }
+        if let Some(w) = app.get_webview_window("bili-video") {
+            let _ = w.destroy();
+        }
+        let _ = app.emit("bili-logout-ok", serde_json::json!({ "ok": true }));
+        Ok("已清除登录状态".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 把设置里的 SESSDATA 注入 WebView 的 cookie store（Domain=.bilibili.com）。
+/// 目的：iframe 官方播放器（player.bilibili.com）获得登录态 —— 其独立于
+/// Rust 侧请求头，是唯一能让官方播放器解锁账号画质的路径。
+/// 每次启动与保存配置时调用；未配置则清掉旧 cookie。
+fn sync_bilibili_webview_cookie(app: &AppHandle) -> Result<String, String> {
+    use tauri::webview::Cookie;
+    let wv = app
+        .get_webview_window("main")
+        .ok_or("主窗口未就绪")?;
+    match bili::sessdata_value() {
+        Some(sd) => {
+            let mut c = Cookie::new("SESSDATA", sd);
+            c.set_domain(".bilibili.com");
+            c.set_path("/");
+            c.set_http_only(true);
+            c.set_secure(true);
+            wv.set_cookie(c).map_err(|e| format!("写入 cookie 失败: {e}"))?;
+            // 读回校验（Windows 读 cookie 需在非主线程）
+            let ok = wv
+                .cookies()
+                .map(|cs| cs.iter().any(|c| c.name() == "SESSDATA" && c.domain().unwrap_or("").contains("bilibili")))
+                .unwrap_or(false);
+            Ok(if ok { "已注入（校验通过）".into() } else { "已写入（读回未命中，可能平台差异）".into() })
+        }
+        None => {
+            let mut c = Cookie::new("SESSDATA", "");
+            c.set_domain(".bilibili.com");
+            c.set_path("/");
+            let _ = wv.delete_cookie(c);
+            Ok("未配置 SESSDATA，已清除".into())
+        }
+    }
+}
+
+/// 手动/前端触发同步（保存 SESSDATA 后立即生效）
+#[tauri::command]
+async fn bili_sync_webview_cookie(app: AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || sync_bilibili_webview_cookie(&app))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 最近一次成功构造解码器所用的流 URL（seek 重建时复用）
@@ -4103,7 +4377,32 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// 启动前处理「清除登录」标记：删除 WebKit 数据目录（cookie/localStorage/缓存）。
+/// WKHTTPCookieStore 的 deleteCookie 对 HttpOnly cookie 无效，只能整目录清；
+/// 必须在 WebView 创建前执行（main 开头，Builder::default() 之前）
+fn clear_webkit_data_if_flagged() {
+    let Ok(home) = std::env::var("HOME") else { return };
+    let app_dir = std::path::PathBuf::from(&home).join("Library/Application Support/com.lyra.player");
+    let marker = app_dir.join(".clear_webkit");
+    if !marker.exists() {
+        return;
+    }
+    for dir in [
+        std::path::PathBuf::from(&home).join("Library/WebKit/com.lyra.player"),
+        app_dir.join("WebKit"),
+    ] {
+        if dir.exists() {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(_) => eprintln!("[lyra-bili] 已删除 WebView 数据目录: {}", dir.display()),
+                Err(e) => eprintln!("[lyra-bili] 删除 {} 失败: {e}", dir.display()),
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&marker);
+}
+
 fn main() {
+    clear_webkit_data_if_flagged();
     tauri::Builder::default()
         // MSE 流协议：bs:// → WebView 中 bs://localhost/stream?...
         // （自定义协议不走 ATS，规避 WKWebView 拦明文 http://127.0.0.1 端口的问题）
@@ -4126,7 +4425,10 @@ fn main() {
             // 改 hide，WebView 状态全保留，重开秒回。唤回：macOS 点 Dock 图标 / 各平台单击托盘
             // 或托盘菜单「显示主窗口」；退出：托盘菜单「退出」走 app.exit 不受拦截影响。
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if read_cfg(window.app_handle())["bgplay"].as_bool().unwrap_or(false) {
+                // 仅主窗口走「后台播放隐藏」逻辑；视频窗口必须真正关闭
+                if window.label() == "main"
+                    && read_cfg(window.app_handle())["bgplay"].as_bool().unwrap_or(false)
+                {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -4148,6 +4450,26 @@ fn main() {
                             );
                         }
                         rebuild_watcher(app);
+                    }
+                }
+            }
+            // 主窗口移动/缩放：视频窗口跟随（顶层视频窗盖在内容区上）。
+            // **只处理 main**：否则视频窗口被 set_position/set_size 后自身触发
+            // Moved/Resized → 再次设置 → 无限递归，主线程卡死（音频线程独立，声音仍正常）
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
+                )
+            {
+                let app = window.app_handle();
+                if let Some(win) = app.get_webview_window("bili-video") {
+                    if let (Some(r), Some((px, py))) = (
+                        *VIDEO_RECT.lock().unwrap(),
+                        video_window_pos(app),
+                    ) {
+                        let _ = win.set_position(tauri::LogicalPosition::new(px, py));
+                        let _ = win.set_size(tauri::LogicalSize::new(r.2, r.3));
                     }
                 }
             }
@@ -4206,6 +4528,20 @@ fn main() {
             );
             app.manage(bp);
             spawn_bili_ticker(app.handle().clone());
+            // 启动即把 SESSDATA 注入 WebView cookie（iframe 官方播放器登录态）
+            {
+                let h = app.handle().clone();
+                std::thread::Builder::new()
+                    .name("lyra-cookie-boot".into())
+                    .spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(800));
+                        match sync_bilibili_webview_cookie(&h) {
+                            Ok(msg) => eprintln!("[lyra-bili] WebView cookie(启动): {msg}"),
+                            Err(e) => eprintln!("[lyra-bili] WebView cookie(启动)失败: {e}"),
+                        }
+                    })
+                    .ok();
+            }
             spawn_bili_subscriber(app.handle().clone());
             // 恢复上次播放上下文（队列/曲目/音量/位置；不自动开播，点播放键从上次位置继续）
             let sess_path = db::db_path(app.handle()).with_file_name("session.json");
@@ -4592,6 +4928,12 @@ fn main() {
             bili_remove_track,
             bili_hide_track,
             bili_hidden_tracks,
+            bili_sync_webview_cookie,
+            bili_login_open,
+            bili_logout,
+            bili_video_open,
+            bili_video_bounds,
+            bili_video_close,
             bili_bind_source,
             bili_set_subscribed,
             bili_sync_playlist,

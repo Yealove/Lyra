@@ -2312,7 +2312,11 @@ function vSettings() {
       <div class="td">未登录上限 192kbps AAC；登录解锁更高档位（Hi-Res FLAC 需大会员）。对之后的播放与缓存生效，已缓存不自动升级。</div></div>
       <label class="switch"><input type="checkbox" ${BILI_HIRES.enabled ? 'checked' : ''} onchange="biliHiresToggle(this.checked)"><i></i></label></div>
      ${BILI_HIRES.enabled ? `
-     <div class="field" style="margin:8px 0 0"><label>SESSDATA</label>
+     <div style="display:flex;gap:8px;align-items:center;margin:8px 0 0;flex-wrap:wrap">
+       <button class="btn sm pri" onclick="invoke('bili_login_open').catch(e=>toast(String(e),'err'))">登录 B 站（扫码，自动回填）</button>
+       <button class="btn sm" onclick="biliLogout(this)" title="清除 WebView 登录态与本地 SESSDATA，回到未登录状态">清除登录</button>
+       <span class="muted" style="font-size:11px">登录后在弹窗内扫码，成功后自动保存，无需手动复制</span></div>
+     <div class="field" style="margin:10px 0 0"><label>SESSDATA（也可手动粘贴）</label>
       <div style="display:flex;gap:8px">
        <input id="biliSd" type="password" value="${esc(BILI_HIRES.sessdata || '')}" placeholder="粘贴浏览器中的 SESSDATA 值" spellcheck="false" style="flex:1;min-width:220px;padding:8px 12px;border-radius:8px;border:1px solid var(--line2);background:var(--bg2);color:var(--tx0);font-size:12px;font-family:ui-monospace,monospace;outline:none">
        <button class="btn sm" onclick="saveBiliSd(this)">保存</button></div>
@@ -2573,24 +2577,43 @@ async function openVideo(bvid, tid) {
   }
 }
 
-/// 官方 iframe 播放器模式（分 P 视频按曲目 page 定位）
+/// 官方播放模式：**独立顶层窗口**加载 B 站内嵌播放页（非 iframe）。
+/// 原因：iframe 是跨站子框架，WebKit 拒绝携带 .bilibili.com cookie（实测
+/// 720P+ 选择时提示需登录）；顶层导航是同站请求，登录态/高清/弹幕全部正常。
 function openVideoIframe(bvid, page) {
   mseTeardown();
   mseVideo.style.display = 'none';
-  videoFrame.style.display = '';
+  videoFrame.style.display = 'none'; // 不再用内嵌 iframe
   voQualWrap.style.display = 'none';
   voBuf.textContent = '';
   voFallbackBtn.textContent = '自建播放器 ▸';
-  if (bvid) {
-    videoFrame.src = `https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&danmaku=1&autoplay=1&page=${page || 1}`;
-  }
+  if (!bvid) return;
+  const r = document.getElementById('videoOverlay')?.querySelector('.vo-frame')?.getBoundingClientRect();
+  if (!r) return;
+  invoke('bili_video_open', {
+    bvid, page: page || 1,
+    x: Math.round(r.left), y: Math.round(r.top),
+    w: Math.round(r.width), h: Math.round(r.height),
+  }).catch(e => toast(`打开官方播放窗口失败：${e}`, 'err'));
+}
+
+/// 官方窗口模式下布局变化时同步位置尺寸
+function syncBiliVideoBounds() {
+  if (localStorage.getItem('lyra.videoPlayer') !== 'iframe') return;
+  if (videoOverlay.style.display === 'none') return;
+  const r = videoOverlay.querySelector('.vo-frame')?.getBoundingClientRect();
+  if (!r) return;
+  invoke('bili_video_bounds', {
+    x: Math.round(r.left), y: Math.round(r.top),
+    w: Math.round(r.width), h: Math.round(r.height),
+  }).catch(() => {});
 }
 
 /// 播放器模式切换（按钮）：写偏好，切歌/重开保持
 function toggleVideoPlayerMode() {
   const toIframe = localStorage.getItem('lyra.videoPlayer') !== 'iframe';
   localStorage.setItem('lyra.videoPlayer', toIframe ? 'iframe' : 'mse');
-  toast(toIframe ? '已切换官方播放器（偏好已保存）' : '已切换自建播放器（偏好已保存）', 'ok');
+  toast(toIframe ? '已切换官方窗口（偏好已保存）' : '已切换自建播放器（偏好已保存）', 'ok');
   const bvid = MSE?.bvid || MSE_BVID_CACHE;
   const tid = MSE?.tid;
   if (toIframe) {
@@ -2808,6 +2831,7 @@ function closeVideo() {
   if (videoOverlay.style.display === 'none') return;
   videoOverlay.style.display = 'none';
   mseTeardown();
+  invoke('bili_video_close').catch(() => {});
   videoFrame.src = 'about:blank';
   // 关闭视频不自动恢复音乐——保持暂停，由用户手动点播放；音量显示恢复音乐音量
   if (state._musicVol != null) {
@@ -2853,6 +2877,20 @@ async function playBiliAt(idx) {
     await invoke('bili_play_tracks', { pid: state.biliPid, start: idx });
     state.src = 'bili';
   } catch (e) { toast(String(e), 'err'); }
+}
+
+/// 清除登录状态（WebView cookie + 配置 SESSDATA）
+async function biliLogout(btn) {
+  btn.disabled = true;
+  try {
+    await invoke('bili_logout');
+    toast('已清除登录状态（视频与音乐均回到游客）', 'ok');
+    loadBiliHires();
+  } catch (e) {
+    toast(String(e), 'err');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 /// 复制当前在线歌单的来源链接
@@ -3900,6 +3938,8 @@ async function doRemoveRoot(path, btn) {
   }
   // 视频覆盖层：Esc 关闭（音乐从暂停点继续）
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeVideo(); });
+  // 官方视频窗口跟随主窗口尺寸变化
+  window.addEventListener('resize', () => { syncBiliVideoBounds(); });
   // 视频独立音量记忆：用户在视频控件上的调节跨视频保持（不再被播放器音量覆盖）
   document.getElementById('mseVideo')?.addEventListener('volumechange', () => {
     MSE_VIDEO_VOL = document.getElementById('mseVideo').volume;
@@ -4028,6 +4068,11 @@ async function doRemoveRoot(path, btn) {
     // 若与其并发，已加载的曲目/封面会被覆盖回「加载中」
     await refresh();
     if (state.view === 'online') loadOnlineView();
+  });
+  listen('bili-login-ok', e => {
+    toast('登录成功：SESSDATA 已保存，视频画质与音乐音质均已解锁', 'ok');
+    // 设置页可见时刷新（显示已保存状态）
+    if (state.view === 'settings') loadBiliHires();
   });
   listen('bili-sync-result', async e => {
     const { added, error, auto } = e.payload;

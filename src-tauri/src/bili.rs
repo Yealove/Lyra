@@ -26,6 +26,12 @@ pub fn set_sessdata(v: &str) {
     *SESSDATA.lock().unwrap() = v.trim().to_string();
 }
 
+/// 当前配置的 SESSDATA（未配置返回 None）
+pub fn sessdata_value() -> Option<String> {
+    let v = SESSDATA.lock().unwrap().clone();
+    if v.is_empty() { None } else { Some(v) }
+}
+
 pub fn sessdata_enabled() -> bool {
     !SESSDATA.lock().unwrap().is_empty()
 }

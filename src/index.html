@@ -144,6 +144,7 @@
     <iframe id="videoFrame" allowfullscreen allow="autoplay; fullscreen; encrypted-media"></iframe>
   </div>
   <div class="vo-bar">
+    <button class="vo-linkbtn" onclick="invoke('bili_login_open').catch(e=>toast(String(e),'err'))" title="扫码登录 B 站：官方窗口解锁高清画质">登录 B 站</button>
     <span id="voQualWrap" style="display:none"><select id="voQual" onchange="mseSwitchQuality(this.value)"></select></span>
     <span id="voBuf" class="vo-buf"></span>
     <span style="flex:1"></span>
