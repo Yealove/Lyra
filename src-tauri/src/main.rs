@@ -1237,6 +1237,12 @@ fn bili_build_decoder(
         let p = bili::cache_path(app, &bvid, cid);
         p.is_file() && bili_audio::probe_file_decodes(&p)
     };
+    if cache_ok {
+        // 本地文件路径：清空流 URL 记录，防 seek 重建时误用上一首的在线流
+        if let Ok(mut g) = USED_URL.lock() {
+            *g = None;
+        }
+    }
     let dec = if cache_ok {
         let f = std::fs::File::open(bili::cache_path(app, &bvid, cid))
             .map_err(|e| format!("打开缓存失败: {e}"))?;
@@ -1272,9 +1278,9 @@ fn bili_build_decoder(
             }
         }
         let (d, used_url) = made.ok_or_else(|| format!("音频流不可用: {last_err}"))?;
-        // 记录可用 URL：seek 重建解码器时复用（省一次 resolve 网络往返）
+        // 记录可用 URL（绑定曲目 tid）：seek 重建解码器时复用（省一次 resolve）
         if let Ok(mut g) = USED_URL.lock() {
-            *g = Some(used_url);
+            *g = Some((tid, used_url));
         }
         d
     };
@@ -2139,7 +2145,7 @@ async fn bili_prev(app: AppHandle) -> Result<(), String> {
 }
 
 /// 最近一次成功构造解码器所用的流 URL（seek 重建时复用）
-static USED_URL: Mutex<Option<String>> = Mutex::new(None);
+static USED_URL: Mutex<Option<(i64, String)>> = Mutex::new(None);
 
 /// 在线 seek：**重建解码器并定位**，而非在已消费实例上 try_seek。
 /// 原因：symphonia 层 seek 经对照测试精确（本地 File 与 HttpRangeReader
@@ -2175,7 +2181,14 @@ async fn bili_seek(app: AppHandle, ms: u64) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         // 优先复用当前流 URL（省 resolve 网络）；否则完整构造（含缓存命中判断）
         let mut dec: Option<rodio::Decoder<Box<dyn bili_audio::ReadSeek>>> = None;
-        if let Some(url) = USED_URL.lock().ok().and_then(|g| g.clone()) {
+        // 仅当记录属于当前曲目时复用（缓存曲目走 bili_build_decoder 的本地分支）
+        if let Some(url) = USED_URL
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|(u_tid, _)| *u_tid == tid)
+            .map(|(_, u)| u)
+        {
             if let Ok(r) = bili_audio::HttpRangeReader::new(&url) {
                 if let Ok(d) = rodio::Decoder::new(Box::new(r) as Box<dyn bili_audio::ReadSeek>) {
                     dec = Some(d);
