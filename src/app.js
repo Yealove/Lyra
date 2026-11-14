@@ -2486,6 +2486,7 @@ function biliSortBy(key) {
 /// 视频自带音频轨——打开前必须暂停音乐管线防叠音，关闭后从暂停点继续。 */
 let videoWasPlaying = false; // 打开覆盖层时音乐是否在播（关闭后据此恢复）
 let MSE = null; // { ms, sbs, queues, aborts, done, tid, bvid, videos, quality, bytes, totals }
+let MSE_VIDEO_VOL = null; // 视频独立音量（首次取播放器音量做初值，之后记忆视频自己的调节）
 
 async function openVideo(bvid, tid) {
   if (!bvid) return;
@@ -2559,8 +2560,11 @@ async function mseStart(tid, bvid, wantQuality) {
   const ms = new MediaSource();
   const url = URL.createObjectURL(ms);
   mseVideo.src = url;
-  // 视频音量默认跟随播放器音量（音量 UI 是全局的）
-  mseVideo.volume = Math.min(1, Math.max(0, state.volume ?? 0.8));
+  // 视频音量独立：首次（无记忆值）才用播放器音量做初值，此后保持视频自己的调节
+  if (MSE_VIDEO_VOL == null) {
+    MSE_VIDEO_VOL = Math.min(1, Math.max(0, state.volume ?? 0.8));
+  }
+  mseVideo.volume = MSE_VIDEO_VOL;
   MSE = { ms, sbs: {}, queues: {}, aborts: [], done: {}, tid, bvid, videos, quality, bytes: {}, totals: {}, autoplayTried: false };
   await new Promise((res, rej) => {
     ms.addEventListener('sourceopen', res, { once: true });
@@ -3712,6 +3716,10 @@ async function doRemoveRoot(path, btn) {
   }
   // 视频覆盖层：Esc 关闭（音乐从暂停点继续）
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeVideo(); });
+  // 视频独立音量记忆：用户在视频控件上的调节跨视频保持（不再被播放器音量覆盖）
+  document.getElementById('mseVideo')?.addEventListener('volumechange', () => {
+    MSE_VIDEO_VOL = document.getElementById('mseVideo').volume;
+  });
   PROVIDERS = await invoke('get_providers');
   // 页面 reload / 重启后的音源对齐：B 站管线若仍有当前曲（恢复态或仍在播），
   // 前端 activeSource 切到 bili 并拉取歌单详情填充播放条，避免"声音是 B 站、显示是本地"
