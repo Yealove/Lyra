@@ -256,6 +256,7 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
                 match Sink::try_new(&handle) {
                     Ok(s) => sink = Some(s),
                     Err(e) => {
+                        eprintln!("[lyra-bili] Sink 创建失败: {e}");
                         *st.load_error.lock().unwrap() = Some(format!("创建音频输出失败: {e}"));
                         continue;
                     }
@@ -263,6 +264,7 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
                 let d = match Decoder::new(src) {
                     Ok(d) => Arc::new(Mutex::new(Some(d))),
                     Err(e) => {
+                        eprintln!("[lyra-bili] 解码失败: {e}");
                         *st.load_error.lock().unwrap() = Some(format!("解码失败: {e}"));
                         sink = None;
                         st.playing.store(false, Ordering::Relaxed);

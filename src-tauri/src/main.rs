@@ -1642,7 +1642,14 @@ fn bili_toggle_play(app: AppHandle, bp: State<'_, BiliPlayer>) {
         // 会话恢复后的懒加载：队列与 cur_index 已恢复（未加载），点播放从当前曲开始
         let idx = bp.cur_index.load(std::sync::atomic::Ordering::Relaxed);
         if idx >= 0 && (idx as usize) < bp.queue.lock().unwrap().len() {
-            let _ = bili_load_and_play(&app, &db::db_path(&app), &bp, idx);
+            if let Err(e) = bili_load_and_play(&app, &db::db_path(&app), &bp, idx) {
+                // 恢复态加载失败必须可见（此前 let _ 吞错表现为无声无提示）
+                eprintln!("[lyra-bili] 恢复加载失败: {e}");
+                let _ = app.emit(
+                    "bili-track-error",
+                    serde_json::json!({ "tid": bp.st.cur_tid.load(std::sync::atomic::Ordering::Relaxed), "message": e }),
+                );
+            }
         }
         return;
     }
