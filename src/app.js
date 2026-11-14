@@ -2418,8 +2418,7 @@ function vOnline() {
       <button class="btn" onclick="uiBiliAdd(${p.id})">＋ 添加视频/合集</button>
       <button class="btn" onclick="biliCacheAll(${p.id})" title="缓存全部音频（仅音乐，不含视频画面）">⤓ 缓存全部</button>
       ${hasSource ? `<button class="btn" onclick="biliSyncNow(${p.id})">⟳ 立即同步</button>
-      <button class="btn" onclick="biliToggleSub(${p.id},${p.subscribed ? 'false' : 'true'})" title="${isSeason ? '合集更新时自动追更' : '该视频新增分 P 时自动加入歌单'}">${p.subscribed ? '取消订阅' : '订阅追更'}</button>`
-      : `<button class="btn" onclick="uiBindSource(${p.id})" title="该歌单为历史数据，未记录来源。绑定合集/视频链接后可订阅追更">绑定来源</button>`}
+      <button class="btn" onclick="biliToggleSub(${p.id},${p.subscribed ? 'false' : 'true'})" title="${isSeason ? '合集更新时自动追更' : '该视频新增分 P 时自动加入歌单'}">${p.subscribed ? '取消订阅' : '订阅追更'}</button>` : ''}
     </div></div></div>
   <div class="bili-tips">在线歌单曲目不进入专辑、艺术家、曲目库，与本地上传的音乐完全隔离。来源音质上限 192kbps AAC（B 站未登录档位）。</div>
   <div class="tlist" id="biliTracks"><div class="empty">加载中…</div></div>
