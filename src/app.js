@@ -2428,12 +2428,15 @@ async function loadOnlineView() {
     const th = (k, label) => key === k
       ? `<span class="th-sort on" onclick="biliSortBy('${k}')" title="切换${label}排序">${label} ${dir > 0 ? '↑' : '↓'}</span>`
       : `<span class="th-sort" onclick="biliSortBy('${k}')" title="切换${label}排序">${label} ⇅</span>`;
-    el.innerHTML = `<div class="tlist-h"><span>#</span>${th('title', '标题')}<span>UP 主</span>${th('date', '日期')}${th('dur', '时长')}</div>` + shown.map(({ t, i }, vi) => `
+    el.innerHTML = `<div class="tlist-h"><span>#</span><span></span>${th('title', '标题')}<span>UP 主</span>${th('date', '日期')}${th('dur', '时长')}</div>` + shown.map(({ t, i }, vi) => `
       <div class="trk ${state.src === 'bili' && state.biliNow?.tid === t.id ? 'playing' : ''}" onclick="playBiliAt(${i})" title="点击播放（在线流）">
         <div class="no" style="cursor:pointer" title="播放">
           <span class="ply"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></span>
           <span class="num">${vi + 1}</span><span class="eq"><i></i><i></i><i></i></span>
         </div>
+        <div class="bcover">${t.cover
+          ? `<img src="${t.cover}" referrerpolicy="no-referrer" loading="lazy">`
+          : cover(null, t.title, 36, 6)}</div>
         <div class="ti"><div class="t">${esc(t.title)}${t.cached ? ' <span class="badge b-clean" title="已缓存音频，断网可播">缓</span>' : ''}</div></div>
         <div class="ar">${esc(t.upper || '—')}</div>
         <div class="ar" style="color:var(--tx2);font-size:12px">${t.pubdate ? fmtDate(t.pubdate) : '—'}</div>
