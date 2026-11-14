@@ -2407,6 +2407,8 @@ function biliSortBy(key) {
 let videoWasPlaying = false; // 打开覆盖层时音乐是否在播（关闭后据此恢复）
 function openVideo(bvid) {
   if (!bvid) return;
+  // 与歌词页互斥（歌词 z-index 更高会压住视频）
+  if (lyrics.classList.contains('open')) toggleLyrics();
   videoWasPlaying = state.src === 'bili' && state.playing;
   if (videoWasPlaying) invoke('bili_toggle_play').catch(() => {});
   videoFrame.src = `https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&danmaku=1&autoplay=1&page=1`;
@@ -3416,6 +3418,15 @@ async function doRemoveRoot(path, btn) {
       : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null, bvid: null };
     lastNpId = null; // 强制重绘播放条
     syncVideoBtn();
+    // 视频模式下的切歌联动：iframe 跟随换视频；新曲加载后立即静音（防叠音），
+    // 关闭视频后从这首继续播（用户切歌 = 想看/听这首）
+    if (videoOverlay.style.display !== 'none') {
+      if (state.biliNow?.bvid) {
+        videoFrame.src = `https://player.bilibili.com/player.html?bvid=${state.biliNow.bvid}&high_quality=1&danmaku=1&autoplay=1&page=1`;
+      }
+      if (state.playing) invoke('bili_toggle_play').catch(() => {});
+      videoWasPlaying = true;
+    }
     if (state.view === 'online') loadOnlineView(); // 刷新行高亮
   });
   listen('bili-track-error', e => {
