@@ -775,7 +775,7 @@ fn append_track(conn: &Connection, pid: i64, a: &Archive) -> Result<bool, String
     Ok(true)
 }
 
-/// 导入合集：target_pid=None 新建歌单；Some 合并加入已有歌单。
+/// 导入合集：target_pid=None 新建歌单（name 可覆盖默认合集名）；Some 合并加入已有歌单。
 /// subscribe 置订阅位。返回 (pid, added, skipped)。进度经回调 emit。
 pub fn import_season(
     conn: &Connection,
@@ -784,13 +784,18 @@ pub fn import_season(
     sid: i64,
     target_pid: Option<i64>,
     subscribe: bool,
+    custom_name: Option<&str>,
     progress: &dyn Fn(usize, usize, &str),
 ) -> Result<(i64, usize, usize), String> {
     let (meta, archives) = client.season(mid, sid)?;
     let pid = match target_pid {
         Some(p) => p,
         None => {
-            let pid = create_playlist(conn, &meta.name)?;
+            let name = custom_name
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&meta.name);
+            let pid = create_playlist(conn, name)?;
             let _ = conn.execute(
                 "UPDATE bili_playlists SET cover=?1, mid=?2, season_id=?3, subscribed=?4, updated_at=?5 WHERE id=?6",
                 rusqlite::params![meta.cover, mid, sid, subscribe as i64, now(), pid],

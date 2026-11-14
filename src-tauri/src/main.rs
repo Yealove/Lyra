@@ -1543,6 +1543,7 @@ fn bili_import_season(
     url: String,
     target_pid: Option<i64>,
     subscribe: bool,
+    name: Option<String>,
 ) -> Result<i64, String> {
     let bili::BiliRef::Season { mid, season_id } = bili::parse_input(&url)? else {
         return Err("不是合集链接".into());
@@ -1579,7 +1580,7 @@ fn bili_import_season(
                 Err(e) => return done(serde_json::json!({ "pid": pid, "error": e })),
             };
             let app3 = app2.clone();
-            match bili::import_season(&conn, &mut client, mid, season_id, Some(pid), subscribe, &|d, t, title| {
+            match bili::import_season(&conn, &mut client, mid, season_id, Some(pid), subscribe, name.as_deref(), &|d, t, title| {
                 let _ = app3.emit(
                     "bili-import-progress",
                     serde_json::json!({ "done": d, "total": t, "title": title }),

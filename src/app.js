@@ -2882,14 +2882,17 @@ async function biliAddGo(targetPid) {
         ${pv.cover ? `<img src="${pv.cover}" referrerpolicy="no-referrer">` : `<div class="cover flat" style="width:64px;height:64px;${cstyle(pv.name)}"><span class="init">${esc(pv.name.slice(0, 2))}</span></div>`}
         <div style="flex:1;min-width:0"><b>${esc(pv.name)}</b><div class="muted" style="font-size:12px;margin-top:2px">共 ${pv.total} 个视频${targetPid ? ' · 将追加到当前歌单' : ''}</div></div>
       </div>
-      ${targetPid ? '' : `<label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px"><input type="checkbox" id="mBiliSub" checked>订阅合集（更新后自动追更）</label>`}
+      ${targetPid ? '' : `<div class="field" style="margin-top:10px"><label>歌单名称</label>
+        <input id="mBiliName" value="${esc(pv.name)}" placeholder="默认合集名，可修改"></div>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px"><input type="checkbox" id="mBiliSub" checked>订阅合集（更新后自动追更）</label>`}
       <p class="muted" style="font-size:11px;margin-top:8px">来源音质上限 192kbps AAC。</p>`;
     btn.textContent = '导入选中合集'; btn.disabled = false;
     btn.onclick = async () => {
       btn.disabled = true; btn.textContent = '导入中…';
       const sub = targetPid ? false : (document.getElementById('mBiliSub')?.checked ?? false);
+      const name = targetPid ? null : (document.getElementById('mBiliName')?.value.trim() || null);
       try {
-        const pid = await invoke('bili_import_season', { url, targetPid: targetPid ?? null, subscribe: sub });
+        const pid = await invoke('bili_import_season', { url, targetPid: targetPid ?? null, subscribe: sub, name });
         closeModal();
         toast('合集导入已开始，后台拉取曲目…', 'ok');
         if (!targetPid) go('online', pid);
@@ -2915,13 +2918,16 @@ async function biliAddGo(targetPid) {
     } else {
       const opts = L.biliPlaylists.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
       box.insertAdjacentHTML('beforeend', `
+        <div class="field" style="margin-top:10px"><label>歌单名称（新建时使用）</label>
+          <input id="mBiliName" value="${esc(pv.name)}" placeholder="默认视频名，可修改"></div>
         <div class="field" style="margin-top:10px"><label>加入歌单</label>
           <select id="mBiliPid"><option value="new">＋ 新建在线歌单</option>${opts}</select></div>`);
       btn.textContent = '添加'; btn.disabled = false;
       btn.onclick = async () => {
         const v = document.getElementById('mBiliPid').value;
+        const customName = document.getElementById('mBiliName')?.value.trim() || pv.name;
         try {
-          const pid = v === 'new' ? await invoke('bili_create_playlist', { name: pv.name }) : Number(v);
+          const pid = v === 'new' ? await invoke('bili_create_playlist', { name: customName }) : Number(v);
           const r = await invoke('bili_add_video', { url, pid });
           closeModal();
           toast(r.added ? '已加入歌单' : '已在歌单中（不重复加入）', r.added ? 'ok' : 'info');
