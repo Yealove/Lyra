@@ -95,7 +95,13 @@ impl BiliClient {
     }
 
     fn get_json(&mut self, url: &str) -> Result<serde_json::Value, String> {
-        for attempt in 0..2 {
+        // -352 风控：3 次尝试，重领 Cookie + 退避等待（连续 season 调用等密集场景）
+        let mut backoff_ms = 500u64;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(backoff_ms));
+                backoff_ms *= 3;
+            }
             let resp = self
                 .http
                 .get(url)
@@ -109,13 +115,13 @@ impl BiliClient {
                 .map_err(|e| format!("响应解析失败: {e}"))?;
             match v["code"].as_i64().unwrap_or(-1) {
                 0 => return Ok(v["data"].clone()),
-                -352 if attempt == 0 => {
+                -352 if attempt < 2 => {
                     self.refresh()?;
                     continue;
                 }
                 c => {
                     let msg = v["message"].as_str().unwrap_or("").to_string();
-                    return Err(format!("B 站接口错误 {c}{msg}", ));
+                    return Err(format!("B 站接口错误 {c}{msg}"));
                 }
             }
         }
@@ -138,13 +144,12 @@ impl BiliClient {
         })
     }
 
-    /// UP 主名（card API，一次请求；合集列表接口不含 UP 主名，仅有 mid）
-    pub fn upper_name(&mut self, mid: i64) -> Result<String, String> {
-        let data = self.get_json(&format!("{API}/x/web-interface/card?mid={mid}"))?;
-        Ok(data["card"]["name"]
-            .as_str()
-            .unwrap_or("未知UP主")
-            .to_string())
+    /// UP 主名（合集列表接口不含，仅有 mid）。
+    /// card API（x/web-interface/card）已被 -352 风控（需 WBI 签名，后手），
+    /// 改用首个视频的 view API 拿 owner.name——合集为 UP 主自建系列，默认同 UP 主
+    pub fn upper_name_by_bvid(&mut self, bvid: &str) -> Result<String, String> {
+        let v = self.video(bvid)?;
+        Ok(v.upper.unwrap_or_else(|| "未知UP主".into()))
     }
 
     /// 合集元数据 + 全量分页拉取视频列表（填充 UP 主名）
@@ -182,11 +187,15 @@ impl BiliClient {
             page += 1;
             std::thread::sleep(Duration::from_millis(REQ_GAP_MS));
         }
-        // 合集是 UP 主自建：card API 按 mid 取一次 UP 主名，填充全部曲目
-        let upper = self.upper_name(mid).unwrap_or_default();
-        for t in all.iter_mut() {
-            if t.upper.as_deref() == Some("") {
-                t.upper = if upper.is_empty() { None } else { Some(upper.clone()) };
+        // 合集是 UP 主自建：用首个视频的 view 拿 UP 主名，填充全部曲目
+        if let Some(first) = all.first() {
+            let bvid = first.bvid.clone();
+            if let Ok(name) = self.upper_name_by_bvid(&bvid) {
+                for t in all.iter_mut() {
+                    if t.upper.as_deref() == Some("") {
+                        t.upper = Some(name.clone());
+                    }
+                }
             }
         }
         Ok((meta_out.ok_or("合集元数据缺失")?, all))
@@ -743,6 +752,41 @@ mod tests {
             )
             .unwrap();
         assert_eq!(next, 3, "position 应续尾");
+    }
+
+    /// 真实网络确诊：sync 链路是否把 upper/pubdate 写进老数据行
+    /// cargo test real_sync -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_sync_fills_upper_and_pubdate() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(db_test_schema()).unwrap();
+        let pid = create_playlist(&conn, "t").unwrap();
+        conn.execute(
+            "UPDATE bili_playlists SET mid=690545051, season_id=321306 WHERE id=?1",
+            [pid],
+        )
+        .unwrap();
+        // 模拟 P1 导入的老数据行：upper/pubdate 均为 NULL
+        conn.execute(
+            "INSERT INTO bili_tracks(bvid,title,duration,playlist_id,position,added_at)
+             VALUES('BV11XLv6mEKW','old',1,?1,0,1)",
+            [pid],
+        )
+        .unwrap();
+        let mut c = BiliClient::new().unwrap();
+        let n = sync_playlist(&conn, &mut c, pid, &|_, _| {}).unwrap();
+        println!("[db] sync done (page pull + view for upper)");
+        let (upper, pubdate): (Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT upper, pubdate FROM bili_tracks WHERE bvid='BV11XLv6mEKW'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        println!("[db] after sync: upper={upper:?} pubdate={pubdate:?}");
+        assert!(upper.is_some(), "UP 主应被补上");
+        assert!(pubdate.is_some(), "发布日期应被补上");
     }
 
     fn db_test_schema() -> &'static str {
