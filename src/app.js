@@ -191,7 +191,7 @@ function render() {
     if (keepScroll != null) { const b = document.getElementById('setBody'); if (b) b.scrollTop = keepScroll; }
     bindSetSpy();
     // 已隐藏列表默认折叠：仅展开过才加载（首次展开在 toggleHiddenList 里触发）
-    requestAnimationFrame(() => { loadAutoBk(); loadBiliCacheInfo(); loadBiliHires(); if (hiddenOpen) loadHidden(); });
+    requestAnimationFrame(() => { loadAutoBk(); loadBiliCacheInfo(); loadBiliHires(); loadBiliAutoSync(); if (hiddenOpen) loadHidden(); });
   }
   // 视图切换回到顶部（保留滚动位置会"落"在中部）
   const mainEl = document.getElementById('main');
@@ -1620,6 +1620,22 @@ const fmtMB = mb => mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB';
 const CACHE_OPTS = [512, 1024, 2048, 4096, 8192, 0];
 let BILI_CACHE_INFO = { usedMb: 0, files: 0 };
 let BILI_HIRES = { enabled: false, sessdata: '' };
+let BILI_AUTOSYNC = true;
+async function loadBiliAutoSync() {
+  try {
+    const v = await invoke('get_bili_auto_sync');
+    const changed = v !== BILI_AUTOSYNC;
+    BILI_AUTOSYNC = v;
+    if (changed && state.view === 'settings') render();
+  } catch { /* 静默 */ }
+}
+async function toggleBiliAutoSync(on) {
+  try {
+    await invoke('set_bili_auto_sync', { on });
+    BILI_AUTOSYNC = on;
+    toast(on ? '自动追更已开启' : '自动追更已关闭（手动同步仍可用）', 'ok');
+  } catch (e) { toast(String(e), 'err'); }
+}
 // 数据签名：render → rAF → load → render 的闭环靠"无变化不重绘"打断，
 // 否则设置页持续重建 DOM，keepScroll 不断恢复滚动位置——表现为滚动失灵
 let _biliInfoSig = '', _biliHiresSig = '';
@@ -2080,9 +2096,10 @@ function vSettings() {
     hidden: '<path d="M9.88 4.24A9.12 9.12 0 0 1 12 4c7 0 10 8 10 8a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 8 10 8a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/>',
     about: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
     feature: '<path d="m12 2 3 7h7l-5.5 4.5L18.5 21 12 16.5 5.5 21l2-7.5L2 9h7z"/>',
+    online: '<circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z" fill="currentColor" stroke="none"/>',
   };
   // 单页设置：所有分区纵向平铺，左侧菜单仅做锚点跳转 + 滚动高亮（scrollspy）
-  const SECS = [['library', '曲库'], ['playback', '播放'], ['feature', '功能开关'], ['appearance', '外观'], ['lyrics', '歌词'], ['providers', '联网增强'], ['hidden', '已隐藏'], ['about', '关于']];
+  const SECS = [['library', '曲库'], ['online', '在线歌单'], ['playback', '播放'], ['feature', '功能开关'], ['appearance', '外观'], ['lyrics', '歌词'], ['providers', '联网增强'], ['hidden', '已隐藏'], ['about', '关于']];
 
   /* ---- 播放 ---- */
   const on = FADE_MS > 0;
@@ -2200,23 +2217,6 @@ function vSettings() {
         ${CACHE_OPTS.map(mb => `<option value="${mb}" ${CACHE_INFO.limit_mb === mb ? 'selected' : ''}>${mb === 0 ? '不限制' : fmtMB(mb)}</option>`).join('')}
       </select>
       <button class="btn sm" onclick="clearCache(this)">清理缓存</button></div></div>
-    <div class="set-card"><h3>在线歌单缓存</h3>
-     <p class="desc">B 站在线歌单的音频缓存：缓存后断网可播、二刷零流量。缓存<b>仅保存音频（不保存视频画面）</b>；文件不受本地曲库扫描影响。</p>
-     <div class="frow"><span>当前占用 <b>${fmtMB(BILI_CACHE_INFO.usedMb || 0)}</b> · ${BILI_CACHE_INFO.files || 0} 首</span>
-      <button class="btn sm" onclick="clearBiliCache(this)">清理缓存</button></div></div>
-    <div class="set-card"><h3>在线歌单高音质（B 站登录）</h3>
-     <div class="tgl"><div><div class="tt">启用登录态解锁高音质</div>
-      <div class="td">未登录上限 192kbps AAC；登录后可解锁更高档位（Hi-Res 无损 FLAC 需大会员账号）。对之后的播放与缓存生效，已缓存文件不自动升级。</div></div>
-      <label class="switch"><input type="checkbox" ${BILI_HIRES.enabled ? 'checked' : ''} onchange="biliHiresToggle(this.checked)"><i></i></label></div>
-     ${BILI_HIRES.enabled ? `
-     <div class="field" style="margin-top:10px"><label>SESSDATA</label>
-      <div style="display:flex;gap:8px">
-       <input id="biliSd" type="password" value="${esc(BILI_HIRES.sessdata || '')}" placeholder="粘贴浏览器中的 SESSDATA 值" spellcheck="false" style="flex:1;min-width:220px;padding:8px 12px;border-radius:8px;border:1px solid var(--line2);background:var(--bg2);color:var(--tx0);font-size:12px;font-family:ui-monospace,monospace;outline:none">
-       <button class="btn sm" onclick="saveBiliSd(this)">保存</button></div>
-      <p class="desc" style="margin-top:10px;line-height:1.8"><b>获取方式</b>：电脑浏览器登录 bilibili.com → 按 <code>F12</code> 打开开发者工具 → 顶部「应用 / Application」标签 → 左侧「Cookie」→ 选中 <code>https://www.bilibili.com</code> → 找到 <code>SESSDATA</code> 一行 → 复制「值」列的完整内容，粘贴到上方输入框并保存。</p>
-      <p class="desc" style="margin-top:6px;line-height:1.8;color:var(--err,#e5484d)"><b>⚠ 风险须知</b>：SESSDATA <b>等同你的 B 站账号登录凭证</b>。本应用将其<b>明文保存在本机</b>配置文件中，仅随音频请求发送至 B 站官方接口，不上传任何第三方服务器。请勿在他人或公用设备上配置；若怀疑泄露，前往 B 站「设置 → 安全中心 → 退出全部设备登录」可使其立即失效。关闭上方开关即自动删除本地记录。</p>
-     </div>` : ''}
-    </div>
     <div class="set-card"><h3>备份与恢复</h3>
      <p class="desc">备份包含曲库、播放会话、设置与封面；恢复会覆盖当前数据，完成后需重启应用。</p>
      <div class="frow">
@@ -2277,7 +2277,31 @@ function vSettings() {
       <label class="switch"><input type="checkbox" ${BGPLAY ? 'checked' : ''} onchange="toggleBgPlay(this.checked)"><i></i></label></div>
      </div>`;
 
-  const secs = { playback: secPlayback, appearance: secAppearance, lyrics: secLyrics, providers: secProviders, library: secLibrary, feature: secFeature, hidden: secHidden, about: secAbout };
+  /* ---- 在线歌单（B站）：自动追更 / 缓存 / 高音质 ---- */
+  const secOnline = `
+    <div class="set-card"><h3>订阅追更</h3>
+     <div class="tgl"><div><div class="tt">自动追更订阅的合集</div>
+      <div class="td">启动 30 秒后检查订阅合集的新视频，之后每 6 小时一轮；有更新时侧栏歌单显示 NEW 角标。关闭后仍可在歌单详情页手动「立即同步」。</div></div>
+      <label class="switch"><input type="checkbox" ${BILI_AUTOSYNC ? 'checked' : ''} onchange="toggleBiliAutoSync(this.checked)"><i></i></label></div></div>
+    <div class="set-card"><h3>音频缓存</h3>
+     <p class="desc">缓存后断网可播、二刷零流量。缓存<b>仅保存音频（不保存视频画面）</b>；文件不受本地曲库扫描影响。</p>
+     <div class="frow"><span>当前占用 <b>${fmtMB(BILI_CACHE_INFO.usedMb || 0)}</b> · ${BILI_CACHE_INFO.files || 0} 首</span>
+      <button class="btn sm" onclick="clearBiliCache(this)">清理缓存</button></div></div>
+    <div class="set-card"><h3>高音质（B 站登录）</h3>
+     <div class="tgl"><div><div class="tt">启用登录态解锁高音质</div>
+      <div class="td">未登录上限 192kbps AAC；登录后可解锁更高档位（Hi-Res 无损 FLAC 需大会员账号）。对之后的播放与缓存生效，已缓存文件不自动升级。</div></div>
+      <label class="switch"><input type="checkbox" ${BILI_HIRES.enabled ? 'checked' : ''} onchange="biliHiresToggle(this.checked)"><i></i></label></div>
+     ${BILI_HIRES.enabled ? `
+     <div class="field" style="margin-top:10px"><label>SESSDATA</label>
+      <div style="display:flex;gap:8px">
+       <input id="biliSd" type="password" value="${esc(BILI_HIRES.sessdata || '')}" placeholder="粘贴浏览器中的 SESSDATA 值" spellcheck="false" style="flex:1;min-width:220px;padding:8px 12px;border-radius:8px;border:1px solid var(--line2);background:var(--bg2);color:var(--tx0);font-size:12px;font-family:ui-monospace,monospace;outline:none">
+       <button class="btn sm" onclick="saveBiliSd(this)">保存</button></div>
+      <p class="desc" style="margin-top:10px;line-height:1.8"><b>获取方式</b>：电脑浏览器登录 bilibili.com → 按 <code>F12</code> 打开开发者工具 → 顶部「应用 / Application」标签 → 左侧「Cookie」→ 选中 <code>https://www.bilibili.com</code> → 找到 <code>SESSDATA</code> 一行 → 复制「值」列的完整内容，粘贴到上方输入框并保存。</p>
+      <p class="desc" style="margin-top:6px;line-height:1.8;color:var(--err,#e5484d)"><b>⚠ 风险须知</b>：SESSDATA <b>等同你的 B 站账号登录凭证</b>。本应用将其<b>明文保存在本机</b>配置文件中，仅随音频请求发送至 B 站官方接口，不上传任何第三方服务器。请勿在他人或公用设备上配置；若怀疑泄露，前往 B 站「设置 → 安全中心 → 退出全部设备登录」可使其立即失效。关闭上方开关即自动删除本地记录。</p>
+     </div>` : ''}
+    </div>`;
+
+  const secs = { playback: secPlayback, appearance: secAppearance, lyrics: secLyrics, providers: secProviders, library: secLibrary, online: secOnline, feature: secFeature, hidden: secHidden, about: secAbout };
   return `<div class="set-page">
    <aside class="set-nav">${SECS.map(([k, n]) => `<div class="set-nav-item" data-sec="${k}" onclick="setNavTo('${k}')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${TI[k]}</svg><span>${n}</span></div>`).join('')}</aside>
    <div class="set-body" id="setBody">${SECS.map(([k, n], i) => `<div class="set-sec" data-sec="${k}"><div class="set-sec-title">${n}</div>${secs[k]}</div>`).join('')}</div></div>`;

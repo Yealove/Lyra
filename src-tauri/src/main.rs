@@ -1716,6 +1716,21 @@ fn bili_restore(
     Ok(())
 }
 
+/// 自动追更开关（订阅合集轮询；后端轮询每轮读 config 即时生效）
+#[tauri::command]
+fn get_bili_auto_sync(app: AppHandle) -> bool {
+    read_cfg(&app)["bili_auto_sync"].as_bool().unwrap_or(true)
+}
+
+#[tauri::command]
+fn set_bili_auto_sync(app: AppHandle, on: bool) -> Result<(), String> {
+    let mut cfg = read_cfg(&app);
+    cfg["bili_auto_sync"] = serde_json::json!(on);
+    let p = db::db_path(&app).with_file_name("config.json");
+    std::fs::write(&p, cfg.to_string()).map_err(|e| format!("写入配置失败: {e}"))?;
+    Ok(())
+}
+
 /// 高音质（登录 Cookie）配置：读取
 #[tauri::command]
 fn get_bili_hires(app: AppHandle) -> serde_json::Value {
@@ -4235,6 +4250,8 @@ fn main() {
             bili_queue_jump,
             get_bili_hires,
             set_bili_hires,
+            get_bili_auto_sync,
+            set_bili_auto_sync,
             bili_stop,
             bili_next,
             bili_prev,
