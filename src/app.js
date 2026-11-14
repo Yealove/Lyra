@@ -3151,10 +3151,13 @@ function syncBar() {
     if (b) b.hidden = !(state.src === 'bili' && state.biliNow?.bvid);
     const bl = document.getElementById('btnLyrics');
     if (bl) bl.hidden = state.src === 'bili';
-    // 本地管线专属功能（均衡器/倍速/A-B，B 站管线不支持）随音源隐藏；睡眠定时保留（双源均生效）
+    // 功能图标显隐分清两种状态：均衡器/倍速/A-B 仅在「视频播放中」隐藏
+    // （在线歌单播歌曲时保持显示）；歌词按音源隐藏（在线歌曲无歌词）；
+    // 睡眠定时保留（双源均生效）
+    const videoOn = videoOverlay.style.display !== 'none';
     for (const id of ['btnEq', 'btnSpeed', 'btnAb']) {
       const el = document.getElementById(id);
-      if (el) el.hidden = state.src === 'bili';
+      if (el) el.hidden = videoOn;
     }
   }
   // 队列可能被随机重建，state.queue 只在队列面板打开时同步 → 当前曲以后端推送为准
