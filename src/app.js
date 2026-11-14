@@ -2535,11 +2535,13 @@ function biliSortBy(key) {
 /// 视频自带音频轨——打开前必须暂停音乐管线防叠音，关闭后从暂停点继续。 */
 let videoWasPlaying = false; // 打开覆盖层时音乐是否在播（关闭后据此恢复）
 let MSE = null; // { ms, sbs, queues, aborts, done, tid, bvid, videos, quality, bytes, totals }
+let MSE_OPENING_TID = null; // 正在打开视频的曲目 tid（openVideo 由按钮触发后，loaded 联动不重复装载）
 let MSE_VIDEO_VOL = null; // 视频独立音量（首次取播放器音量做初值，之后记忆视频自己的调节）
 
 async function openVideo(bvid, tid) {
   if (!bvid) return;
   MSE_BVID_CACHE = bvid;
+  MSE_OPENING_TID = tid; // 标记"该曲的视频正在打开"，供 loaded 联动去重
   if (lyrics.classList.contains('open')) toggleLyrics();
   videoWasPlaying = state.src === 'bili' && state.playing;
   invoke('bili_pause').catch(() => {});
@@ -3997,9 +3999,13 @@ async function doRemoveRoot(path, btn) {
     // （防叠音，同时兜底 openVideo 时"加载中的 Pause 被 Play 覆盖"的竞态），
     // 关闭视频后从这首继续播（用户切歌 = 想看/听这首）
     if (videoOverlay.style.display !== 'none') {
-      if (state.biliNow?.bvid && state.biliNow?.tid) {
+      const nTid = state.biliNow?.tid;
+      // 去重：从行点「视频」时 openVideo 已启动装载（或已在播这首），
+      // loaded 联动再调一次会造成双份 MSE 拉流/闪帧
+      const busy = (MSE && MSE.tid === nTid) || MSE_OPENING_TID === nTid;
+      if (state.biliNow?.bvid && nTid && !busy) {
         MSE_BVID_CACHE = state.biliNow.bvid;
-        openVideo(state.biliNow.bvid, state.biliNow.tid);
+        openVideo(state.biliNow.bvid, nTid);
       }
       invoke('bili_pause').catch(() => {});
     }
