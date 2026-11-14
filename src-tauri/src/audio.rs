@@ -776,11 +776,6 @@ impl Player {
         self.st.loaded.load(Ordering::Relaxed)
     }
 
-    /// 正在出声（会话保存时判定最后活动音源用）
-    pub fn is_playing(&self) -> bool {
-        self.st.playing.load(Ordering::Relaxed)
-    }
-
     pub fn position_ms(&self) -> u64 {
         let base = self.st.pos_base_ms.load(Ordering::Relaxed);
         let speed = f32::from_bits(self.st.speed.load(Ordering::Relaxed)) as f64;

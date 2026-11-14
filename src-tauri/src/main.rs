@@ -1681,13 +1681,14 @@ fn bili_restore(
     if queue.is_empty() || index < 0 {
         return Ok(());
     }
+    let tid = queue[index as usize];
     *bp.queue.lock().unwrap() = queue;
     bp.cur_index.store(index, std::sync::atomic::Ordering::Relaxed);
     bp.cur_pid.store(pid, std::sync::atomic::Ordering::Relaxed);
     bp.pending_pos_ms.store(pos_ms, std::sync::atomic::Ordering::Relaxed);
     // 恢复元数据供 UI（不加载不发声）：当前曲标记 + 时长占位由前端从详情补
     bp.st.cur_tid
-        .store(queue[index as usize], std::sync::atomic::Ordering::Relaxed);
+        .store(tid, std::sync::atomic::Ordering::Relaxed);
     // 本地会话同期存在：恢复 B 站为最后活动源时本地保持暂停即可
     let _ = &player;
     Ok(())
