@@ -2410,7 +2410,9 @@ function openVideo(bvid) {
   // 与歌词页互斥（歌词 z-index 更高会压住视频）
   if (lyrics.classList.contains('open')) toggleLyrics();
   videoWasPlaying = state.src === 'bili' && state.playing;
-  if (videoWasPlaying) invoke('bili_toggle_play').catch(() => {});
+  // 无条件暂停（防叠音）：音乐可能仍在 resolve 加载中（playing 尚为 false），
+  // 此刻的 Pause 可能被稍后到达的 Play 覆盖——由 bili-track-loaded 兜底再暂停
+  invoke('bili_pause').catch(() => {});
   videoFrame.src = `https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&danmaku=1&autoplay=1&page=1`;
   videoOverlay.style.display = '';
 }
@@ -2423,7 +2425,7 @@ function closeVideo() {
   if (videoOverlay.style.display === 'none') return;
   videoOverlay.style.display = 'none';
   videoFrame.src = 'about:blank'; // 断 iframe 停止播放释放资源
-  if (videoWasPlaying && state.src === 'bili') invoke('bili_toggle_play').catch(() => {});
+  if (videoWasPlaying && state.src === 'bili') invoke('bili_resume').catch(() => {});
   videoWasPlaying = false;
 }
 
@@ -3418,13 +3420,14 @@ async function doRemoveRoot(path, btn) {
       : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null, bvid: null };
     lastNpId = null; // 强制重绘播放条
     syncVideoBtn();
-    // 视频模式下的切歌联动：iframe 跟随换视频；新曲加载后立即静音（防叠音），
+    // 视频模式下的切歌联动：iframe 跟随换视频；新曲加载后立即静音（防叠音，
+    // 同时兜底 openVideo 时"加载中的 Pause 被 Play 覆盖"的竞态），
     // 关闭视频后从这首继续播（用户切歌 = 想看/听这首）
     if (videoOverlay.style.display !== 'none') {
       if (state.biliNow?.bvid) {
         videoFrame.src = `https://player.bilibili.com/player.html?bvid=${state.biliNow.bvid}&high_quality=1&danmaku=1&autoplay=1&page=1`;
       }
-      if (state.playing) invoke('bili_toggle_play').catch(() => {});
+      invoke('bili_pause').catch(() => {});
       videoWasPlaying = true;
     }
     if (state.view === 'online') loadOnlineView(); // 刷新行高亮

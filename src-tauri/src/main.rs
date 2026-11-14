@@ -1711,6 +1711,18 @@ fn bili_restore(
     Ok(())
 }
 
+/// 无条件暂停（视频模式防叠音用；与 toggle 的区别：未加载时无副作用不会误触发加载）
+#[tauri::command]
+fn bili_pause(bp: State<'_, BiliPlayer>) {
+    let _ = bp.tx.send(bili_audio::BiliCmd::Pause);
+}
+
+/// 无条件继续（关闭视频后从暂停点恢复）
+#[tauri::command]
+fn bili_resume(bp: State<'_, BiliPlayer>) {
+    let _ = bp.tx.send(bili_audio::BiliCmd::Resume);
+}
+
 #[tauri::command]
 fn bili_stop(bp: State<'_, BiliPlayer>) {
     bp.stop();
@@ -4149,6 +4161,8 @@ fn main() {
             bili_play_tracks,
             bili_play_one,
             bili_toggle_play,
+            bili_pause,
+            bili_resume,
             bili_stop,
             bili_next,
             bili_prev,
