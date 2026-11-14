@@ -3026,11 +3026,29 @@ function seekClk(ev) {
   if (!state.dur) return;
   const r = ev.currentTarget.getBoundingClientRect();
   const sec = state.dur * Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
-  if (state.src === 'bili') { invoke('bili_seek', { ms: Math.round(sec * 1000) }); return; }
+  if (state.src === 'bili') {
+    if (videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none') {
+      try { mseVideo.currentTime = sec; } catch { /* 未缓冲区间由视频自行处理 */ }
+      return;
+    }
+    invoke('bili_seek', { ms: Math.round(sec * 1000) });
+    return;
+  }
   invoke('seek', { sec });
 }
-/// activeSource 分发：播放/暂停/上下曲/音量按当前音源路由（本地 Hi-Fi / B站独立管线）
-function togglePlayMain() { invoke(state.src === 'bili' ? 'bili_toggle_play' : 'toggle_play'); }
+/// activeSource 分发：播放/暂停/上下曲/音量按当前音源路由（本地 Hi-Fi / B站独立管线）。
+/// MSE 视频开着时播放条直接控制视频（音乐已被静音，控制它无意义）
+function togglePlayMain() {
+  if (state.src === 'bili') {
+    if (videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none') {
+      if (mseVideo.paused) mseVideo.play().catch(() => {}); else mseVideo.pause();
+      return;
+    }
+    invoke('bili_toggle_play');
+    return;
+  }
+  invoke('toggle_play');
+}
 function prevMain() {
   if (state.src === 'bili') {
     mseInterrupt(); // 视频装载/播放立即打断（不等新曲 loaded）
@@ -3720,6 +3738,15 @@ async function doRemoveRoot(path, btn) {
   document.getElementById('mseVideo')?.addEventListener('volumechange', () => {
     MSE_VIDEO_VOL = document.getElementById('mseVideo').volume;
   });
+  // 视频开着时播放条整体反映视频（播放态/进度/时长），播放/暂停/拖动控制视频
+  {
+    const mv = document.getElementById('mseVideo');
+    const videoActive = () => videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none';
+    mv?.addEventListener('play', () => { if (videoActive()) { state.playing = true; syncBar(); } });
+    mv?.addEventListener('pause', () => { if (videoActive()) { state.playing = false; syncBar(); } });
+    mv?.addEventListener('timeupdate', () => { if (videoActive()) { state.t = mv.currentTime; syncBar(); } });
+    mv?.addEventListener('durationchange', () => { if (videoActive()) { state.dur = mv.duration || 0; syncBar(); } });
+  }
   PROVIDERS = await invoke('get_providers');
   // 页面 reload / 重启后的音源对齐：B 站管线若仍有当前曲（恢复态或仍在播），
   // 前端 activeSource 切到 bili 并拉取歌单详情填充播放条，避免"声音是 B 站、显示是本地"
@@ -3770,6 +3797,8 @@ async function doRemoveRoot(path, btn) {
   /* ---- 在线歌单（B站）事件 ---- */
   listen('bili-state', e => {
     if (state.src !== 'bili') return; // 互斥：仅活动音源驱动播放条
+    // MSE 视频开着时播放条由视频事件驱动（音乐已静音，其状态不覆盖视频显示）
+    if (videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none') return;
     const p = e.payload;
     state.playing = p.playing;
     state.t = p.positionMs / 1000;
