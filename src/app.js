@@ -3149,8 +3149,8 @@ function syncBar() {
     if (b) b.hidden = !(state.src === 'bili' && state.biliNow?.bvid);
     const bl = document.getElementById('btnLyrics');
     if (bl) bl.hidden = state.src === 'bili';
-    // 本地管线专属功能（倍速/A-B，B 站管线不支持）随音源隐藏；睡眠定时保留（双源均生效）
-    for (const id of ['btnSpeed', 'btnAb']) {
+    // 本地管线专属功能（均衡器/倍速/A-B，B 站管线不支持）随音源隐藏；睡眠定时保留（双源均生效）
+    for (const id of ['btnEq', 'btnSpeed', 'btnAb']) {
       const el = document.getElementById(id);
       if (el) el.hidden = state.src === 'bili';
     }
