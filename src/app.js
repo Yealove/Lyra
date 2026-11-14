@@ -2494,6 +2494,11 @@ async function openVideo(bvid, tid) {
   videoWasPlaying = state.src === 'bili' && state.playing;
   invoke('bili_pause').catch(() => {});
   videoOverlay.style.display = '';
+  // 播放器模式偏好（lyra.videoPlayer：'mse'|'iframe'，默认 mse）
+  if (localStorage.getItem('lyra.videoPlayer') === 'iframe') {
+    openVideoIframe(bvid);
+    return;
+  }
   videoFrame.style.display = 'none';
   videoFrame.src = 'about:blank';
   mseVideo.style.display = '';
@@ -2505,6 +2510,34 @@ async function openVideo(bvid, tid) {
   } catch (e) {
     toast(`MSE 播放失败：${e}，已回退官方播放器`, 'err');
     mseFallbackIframe();
+  }
+}
+
+/// 官方 iframe 播放器模式
+function openVideoIframe(bvid) {
+  mseTeardown();
+  mseVideo.style.display = 'none';
+  videoFrame.style.display = '';
+  voQualWrap.style.display = 'none';
+  voBuf.textContent = '';
+  voTip.textContent = 'B 站官方播放器（游客 360P）· Esc 关闭后音乐从暂停点继续';
+  voFallbackBtn.textContent = '自建播放器 ▸';
+  if (bvid) {
+    videoFrame.src = `https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&danmaku=1&autoplay=1&page=1`;
+  }
+}
+
+/// 播放器模式切换（按钮）：写偏好，切歌/重开保持
+function toggleVideoPlayerMode() {
+  const toIframe = localStorage.getItem('lyra.videoPlayer') !== 'iframe';
+  localStorage.setItem('lyra.videoPlayer', toIframe ? 'iframe' : 'mse');
+  toast(toIframe ? '已切换官方播放器（偏好已保存）' : '已切换自建播放器（偏好已保存）', 'ok');
+  const bvid = MSE?.bvid || MSE_BVID_CACHE;
+  const tid = MSE?.tid;
+  if (toIframe) {
+    openVideoIframe(bvid);
+  } else if (bvid) {
+    openVideo(bvid, tid);
   }
 }
 
@@ -2520,7 +2553,7 @@ async function mseStart(tid, bvid) {
   const ms = new MediaSource();
   const url = URL.createObjectURL(ms);
   mseVideo.src = url;
-  MSE = { ms, sbs: {}, queues: {}, aborts: [], done: {}, tid, bvid, videos, quality, bytes: {}, totals: {} };
+  MSE = { ms, sbs: {}, queues: {}, aborts: [], done: {}, tid, bvid, videos, quality, bytes: {}, totals: {}, autoplayTried: false };
   await new Promise((res, rej) => {
     ms.addEventListener('sourceopen', res, { once: true });
     ms.addEventListener('error', () => rej('MediaSource 打开失败'), { once: true });
@@ -2554,6 +2587,7 @@ async function mseStart(tid, bvid) {
       `<option value="${v.id}" ${v.id === quality ? 'selected' : ''}>${v.quality}</option>`).join('');
     voQualWrap.style.display = '';
   }
+  voFallbackBtn.textContent = '官方播放器 ↗';
   voTip.textContent = '缓冲中（下载完成前拖动进度受限于已缓冲区间）';
 }
 
@@ -2607,6 +2641,11 @@ function msePump(kind) {
   const chunk = m.queues[kind].shift();
   if (chunk) {
     try { m.sbs[kind].appendBuffer(chunk); } catch (e) { console.warn('[mse] append', e); }
+    // 自动播放：首个数据块入队后播一次（用户暂停/后续块不强制——autoplay 仅尝试一次）
+    if (!m.autoplayTried) {
+      m.autoplayTried = true;
+      mseVideo.play().catch(() => { /* WebView 拒绝非交互自动播放则等用户点播放 */ });
+    }
   }
 }
 
@@ -2665,18 +2704,9 @@ function mseTeardown() {
   mseVideo.load();
 }
 
-/// MSE 异常/手动回退：官方播放器（游客 360P）
+/// MSE 异常自动回退：官方播放器（游客 360P）——不写偏好，下次仍优先 MSE
 function mseFallbackIframe() {
-  const bvid = MSE?.bvid || MSE_BVID_CACHE;
-  mseTeardown();
-  mseVideo.style.display = 'none';
-  videoFrame.style.display = '';
-  voQualWrap.style.display = 'none';
-  voBuf.textContent = '';
-  voTip.textContent = 'B 站官方播放器（游客 360P）· Esc 关闭后音乐从暂停点继续';
-  if (bvid) {
-    videoFrame.src = `https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&danmaku=1&autoplay=1&page=1`;
-  }
+  openVideoIframe(MSE?.bvid || MSE_BVID_CACHE);
 }
 
 function closeVideo() {
