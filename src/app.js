@@ -191,7 +191,7 @@ function render() {
     if (keepScroll != null) { const b = document.getElementById('setBody'); if (b) b.scrollTop = keepScroll; }
     bindSetSpy();
     // 已隐藏列表默认折叠：仅展开过才加载（首次展开在 toggleHiddenList 里触发）
-    requestAnimationFrame(() => { loadAutoBk(); loadBiliCacheInfo(); if (hiddenOpen) loadHidden(); });
+    requestAnimationFrame(() => { loadAutoBk(); loadBiliCacheInfo(); loadBiliHires(); if (hiddenOpen) loadHidden(); });
   }
   // 视图切换回到顶部（保留滚动位置会"落"在中部）
   const mainEl = document.getElementById('main');
@@ -1619,11 +1619,43 @@ async function clearCache(btn) {
 const fmtMB = mb => mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB';
 const CACHE_OPTS = [512, 1024, 2048, 4096, 8192, 0];
 let BILI_CACHE_INFO = { usedMb: 0, files: 0 };
+let BILI_HIRES = { enabled: false, sessdata: '' };
 async function loadBiliCacheInfo() {
   try {
     BILI_CACHE_INFO = await invoke('get_bili_cache_info');
     if (state.view === 'settings') render();
   } catch { /* 静默 */ }
+}
+async function loadBiliHires() {
+  try {
+    BILI_HIRES = await invoke('get_bili_hires');
+    if (state.view === 'settings') render();
+  } catch { /* 静默 */ }
+}
+/// 高音质开关：关 = 清除本地 SESSDATA；开 = 展开设置区（保存后才生效）
+async function biliHiresToggle(on) {
+  if (!on) {
+    try {
+      await invoke('set_bili_hires', { sessdata: '' });
+      BILI_HIRES = { enabled: false, sessdata: '' };
+      toast('已关闭并清除本地 SESSDATA', 'ok');
+      render();
+    } catch (e) { toast(String(e), 'err'); }
+  } else {
+    BILI_HIRES.enabled = true; // 展开输入区（未保存前不生效）
+    render();
+  }
+}
+async function saveBiliSd(btn) {
+  const v = document.getElementById('biliSd').value.trim();
+  if (!v) return toast('请先粘贴 SESSDATA', 'info');
+  btn.disabled = true;
+  try {
+    await invoke('set_bili_hires', { sessdata: v });
+    BILI_HIRES = { enabled: true, sessdata: v };
+    toast('已保存，之后的播放与缓存将尝试更高音质', 'ok');
+    render();
+  } catch (e) { toast(String(e), 'err'); btn.disabled = false; }
 }
 async function clearBiliCache(btn) {
   btn.disabled = true;
@@ -2158,9 +2190,22 @@ function vSettings() {
       </select>
       <button class="btn sm" onclick="clearCache(this)">清理缓存</button></div></div>
     <div class="set-card"><h3>在线歌单缓存</h3>
-     <p class="desc">B 站在线歌单的音频缓存：缓存后断网可播、二刷零流量。缓存<b>仅保存音频（最高 192kbps AAC），不保存视频画面</b>；文件不受本地曲库扫描影响。</p>
+     <p class="desc">B 站在线歌单的音频缓存：缓存后断网可播、二刷零流量。缓存<b>仅保存音频（不保存视频画面）</b>；文件不受本地曲库扫描影响。</p>
      <div class="frow"><span>当前占用 <b>${fmtMB(BILI_CACHE_INFO.usedMb || 0)}</b> · ${BILI_CACHE_INFO.files || 0} 首</span>
       <button class="btn sm" onclick="clearBiliCache(this)">清理缓存</button></div></div>
+    <div class="set-card"><h3>在线歌单高音质（B 站登录）</h3>
+     <div class="tgl"><div><div class="tt">启用登录态解锁高音质</div>
+      <div class="td">未登录上限 192kbps AAC；登录后可解锁更高档位（Hi-Res 无损 FLAC 需大会员账号）。对之后的播放与缓存生效，已缓存文件不自动升级。</div></div>
+      <label class="switch"><input type="checkbox" ${BILI_HIRES.enabled ? 'checked' : ''} onchange="biliHiresToggle(this.checked)"><i></i></label></div>
+     ${BILI_HIRES.enabled ? `
+     <div class="field" style="margin-top:10px"><label>SESSDATA</label>
+      <div style="display:flex;gap:8px">
+       <input id="biliSd" type="password" value="${esc(BILI_HIRES.sessdata || '')}" placeholder="粘贴浏览器中的 SESSDATA 值" spellcheck="false" style="flex:1;min-width:220px;padding:8px 12px;border-radius:8px;border:1px solid var(--line2);background:var(--bg2);color:var(--tx0);font-size:12px;font-family:ui-monospace,monospace;outline:none">
+       <button class="btn sm" onclick="saveBiliSd(this)">保存</button></div>
+      <p class="desc" style="margin-top:10px;line-height:1.8"><b>获取方式</b>：电脑浏览器登录 bilibili.com → 按 <code>F12</code> 打开开发者工具 → 顶部「应用 / Application」标签 → 左侧「Cookie」→ 选中 <code>https://www.bilibili.com</code> → 找到 <code>SESSDATA</code> 一行 → 复制「值」列的完整内容，粘贴到上方输入框并保存。</p>
+      <p class="desc" style="margin-top:6px;line-height:1.8;color:var(--err,#e5484d)"><b>⚠ 风险须知</b>：SESSDATA <b>等同你的 B 站账号登录凭证</b>。本应用将其<b>明文保存在本机</b>配置文件中，仅随音频请求发送至 B 站官方接口，不上传任何第三方服务器。请勿在他人或公用设备上配置；若怀疑泄露，前往 B 站「设置 → 安全中心 → 退出全部设备登录」可使其立即失效。关闭上方开关即自动删除本地记录。</p>
+     </div>` : ''}
+    </div>
     <div class="set-card"><h3>备份与恢复</h3>
      <p class="desc">备份包含曲库、播放会话、设置与封面；恢复会覆盖当前数据，完成后需重启应用。</p>
      <div class="frow">

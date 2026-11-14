@@ -1716,6 +1716,31 @@ fn bili_restore(
     Ok(())
 }
 
+/// 高音质（登录 Cookie）配置：读取
+#[tauri::command]
+fn get_bili_hires(app: AppHandle) -> serde_json::Value {
+    let cfg = read_cfg(&app);
+    let sd = cfg["bili_sessdata"].as_str().unwrap_or("");
+    serde_json::json!({ "enabled": !sd.trim().is_empty(), "sessdata": sd })
+}
+
+/// 高音质（登录 Cookie）配置：保存（sessdata 置空 = 关闭）。
+/// SESSDATA 等同账号登录凭证，明文存本机 config.json（UI 已提示风险）
+#[tauri::command]
+fn set_bili_hires(app: AppHandle, sessdata: String) -> Result<(), String> {
+    let sd = sessdata.trim().to_string();
+    let mut cfg = read_cfg(&app);
+    if sd.is_empty() {
+        cfg.as_object_mut().map(|m| m.remove("bili_sessdata"));
+    } else {
+        cfg["bili_sessdata"] = serde_json::json!(sd);
+    }
+    let p = db::db_path(&app).with_file_name("config.json");
+    std::fs::write(&p, cfg.to_string()).map_err(|e| format!("写入配置失败: {e}"))?;
+    bili::set_sessdata(&sd);
+    Ok(())
+}
+
 /// B 站播放队列（队列面板）：查库拼曲目信息 + 当前索引
 #[tauri::command]
 fn bili_queue_list(app: AppHandle, bp: State<'_, BiliPlayer>) -> serde_json::Value {
@@ -3803,6 +3828,8 @@ fn main() {
             app.manage(Mutex::new(Db(conn)));
             let player = Player::new().expect("启动音频线程失败");
             player.set_volume(0.8);
+            // B 站登录态（高音质）：启动时从 config 加载 SESSDATA
+            bili::set_sessdata(read_cfg(app.handle())["bili_sessdata"].as_str().unwrap_or(""));
             // B 站音乐模式独立管线（与本地管线物理隔离；音量跟随主播放器初值）
             let bp = bili_audio::BiliPlayer::new().expect("启动 B 站音频线程失败");
             bp.st.volume.store(
@@ -4206,6 +4233,8 @@ fn main() {
             bili_resume,
             bili_queue_list,
             bili_queue_jump,
+            get_bili_hires,
+            set_bili_hires,
             bili_stop,
             bili_next,
             bili_prev,

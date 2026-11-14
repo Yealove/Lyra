@@ -18,6 +18,18 @@ const REQ_GAP_MS: u64 = 300;
 /// 游客 Cookie 进程内缓存（-352 风控时 force 刷新）
 static GUEST_COOKIE: Mutex<Option<String>> = Mutex::new(None);
 
+/// 登录态 SESSDATA（高音质解锁，设置页配置；空 = 未启用）。
+/// 等同账号登录凭证，仅存本机 config.json，请求时随 Cookie 头发送
+static SESSDATA: Mutex<String> = Mutex::new(String::new());
+
+pub fn set_sessdata(v: &str) {
+    *SESSDATA.lock().unwrap() = v.trim().to_string();
+}
+
+pub fn sessdata_enabled() -> bool {
+    !SESSDATA.lock().unwrap().is_empty()
+}
+
 fn fetch_guest_cookie() -> Result<String, String> {
     let cli = reqwest::blocking::Client::builder()
         .user_agent(UA)
@@ -72,7 +84,13 @@ pub struct BiliClient {
 
 impl BiliClient {
     pub fn new() -> Result<Self, String> {
-        let cookie = guest_cookie()?;
+        let mut cookie = guest_cookie()?;
+        // 登录态：SESSDATA 追加进 Cookie 头（解锁高音质档位）
+        let sd = SESSDATA.lock().unwrap().clone();
+        if !sd.is_empty() && !cookie.contains(&sd) {
+            cookie.push_str("; SESSDATA=");
+            cookie.push_str(&sd);
+        }
         let mut h = reqwest::header::HeaderMap::new();
         h.insert(
             reqwest::header::COOKIE,
@@ -211,8 +229,12 @@ impl BiliClient {
         Ok(a)
     }
 
-    /// 音频流解析：pagelist（cid=0 时）→ playurl(fnval=16) → 30280 > 30232 > 30216
-    /// 返回 (cid, 候选 URL 列表, 文件大小)
+    /// 音频流解析：pagelist（cid=0 时）→ playurl(fnval=16)。
+    /// 返回 (cid, 候选 URL 列表按档位降序, 文件大小)。
+    /// 候选含全部档位（登录时 30251 FLAC > 30280 > 30232 > 30216），
+    /// 排除 30250 杜比（ec-3 无解码器）——上层逐候选构造 Decoder，
+    /// 高档位解码失败自然降级（symphonia 对 fMP4-FLAC 的支持不确定，
+    /// 降级链保证任何账号状态都能出声）
     pub fn resolve_audio(&mut self, bvid: &str, cid: i64) -> Result<(i64, Vec<String>, u64), String> {
         let cid = if cid > 0 {
             cid
@@ -226,29 +248,50 @@ impl BiliClient {
             "{API}/x/player/playurl?bvid={bvid}&cid={cid}&fnval=16"
         ))?;
         let dash = &data["dash"];
-        let mut best: Option<(i64, &serde_json::Value)> = None;
-        if let Some(arr) = dash["audio"].as_array() {
-            for a in arr {
-                let id = a["id"].as_i64().unwrap_or(0);
-                if best.as_ref().map(|(b, _)| id > *b).unwrap_or(true) {
-                    best = Some((id, a));
-                }
+        // FLAC/杜比在独立字段（dash.flac / dash.dolby，可为对象或含 audio 数组）
+        let mut streams: Vec<&serde_json::Value> = Vec::new();
+        for key in ["flac", "dolby"] {
+            let node = &dash[key];
+            if node.is_null() {
+                continue;
+            }
+            if let Some(arr) = node["audio"].as_array() {
+                streams.extend(arr.iter());
+            } else if node.get("baseUrl").is_some() {
+                streams.push(node);
             }
         }
-        let (_, a) = best.ok_or("无可用音频流（充电专属/付费/失效视频）")?;
-        let mut urls: Vec<String> = Vec::new();
-        if let Some(u) = a["baseUrl"].as_str() {
-            urls.push(u.to_string());
+        if let Some(arr) = dash["audio"].as_array() {
+            streams.extend(arr.iter());
         }
-        if let Some(arr) = a["backupUrl"].as_array() {
-            for u in arr.iter().filter_map(|x| x.as_str()) {
-                urls.push(u.to_string());
+        // 排除杜比（ec-3 symphonia 无解码器），按 id 降序
+        streams.retain(|s| {
+            s["codecs"]
+                .as_str()
+                .map(|c| !c.starts_with("ec-3"))
+                .unwrap_or(true)
+        });
+        streams.sort_by(|a, b| {
+            b["id"].as_i64().unwrap_or(0).cmp(&a["id"].as_i64().unwrap_or(0))
+        });
+        let mut urls: Vec<String> = Vec::new();
+        let mut size = 0u64;
+        for a in streams.iter() {
+            for u in std::iter::once(a["baseUrl"].as_str())
+                .chain(a["backupUrl"].as_array().map(|v| v.iter().map(|x| x.as_str())).into_iter().flatten())
+                .flatten()
+            {
+                if !urls.iter().any(|x| x == u) {
+                    urls.push(u.to_string());
+                }
+            }
+            if size == 0 {
+                size = a["size"].as_u64().unwrap_or(0);
             }
         }
         if urls.is_empty() {
-            return Err("音频流地址缺失".into());
+            return Err("无可用音频流（充电专属/付费/失效视频）".into());
         }
-        let size = a["size"].as_u64().unwrap_or(0);
         Ok((cid, urls, size))
     }
 }
