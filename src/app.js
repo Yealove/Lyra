@@ -2099,10 +2099,9 @@ function vSettings() {
     hidden: '<path d="M9.88 4.24A9.12 9.12 0 0 1 12 4c7 0 10 8 10 8a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 8 10 8a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/>',
     about: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
     feature: '<path d="m12 2 3 7h7l-5.5 4.5L18.5 21 12 16.5 5.5 21l2-7.5L2 9h7z"/>',
-    online: '<circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z" fill="currentColor" stroke="none"/>',
   };
   // 单页设置：所有分区纵向平铺，左侧菜单仅做锚点跳转 + 滚动高亮（scrollspy）
-  const SECS = [['library', '曲库'], ['online', '在线歌单'], ['playback', '播放'], ['feature', '功能开关'], ['appearance', '外观'], ['lyrics', '歌词'], ['providers', '联网增强'], ['hidden', '已隐藏'], ['about', '关于']];
+  const SECS = [['library', '曲库'], ['playback', '播放'], ['feature', '功能开关'], ['appearance', '外观'], ['lyrics', '歌词'], ['providers', '联网增强'], ['hidden', '已隐藏'], ['about', '关于']];
 
   /* ---- 播放 ---- */
   const on = FADE_MS > 0;
@@ -2281,10 +2280,8 @@ function vSettings() {
      <div class="tgl"><div><div class="tt">在线歌单（B 站）</div>
       <div class="td">关闭后隐藏侧栏在线歌单与相关入口、停止在线播放（数据与缓存保留，重新开启即恢复）。订阅追更开关在各个歌单的详情页。</div></div>
       <label class="switch"><input type="checkbox" ${BILI_ON ? 'checked' : ''} onchange="toggleBiliEnabled(this.checked)"><i></i></label></div>
-     </div>`;
-
-  /* ---- 在线歌单（B站）：缓存 / 高音质（订阅开关在各歌单详情页） ---- */
-  const secOnline = `
+     </div>
+     ${BILI_ON ? `
     <div class="set-card"><h3>音频缓存</h3>
      <p class="desc">缓存后断网可播、二刷零流量。缓存<b>仅保存音频（不保存视频画面）</b>；文件不受本地曲库扫描影响。</p>
      <div class="frow"><span>当前占用 <b>${fmtMB(BILI_CACHE_INFO.usedMb || 0)}</b> · ${BILI_CACHE_INFO.files || 0} 首</span>
@@ -2301,9 +2298,9 @@ function vSettings() {
       <p class="desc" style="margin-top:10px;line-height:1.8"><b>获取方式</b>：电脑浏览器登录 bilibili.com → 按 <code>F12</code> 打开开发者工具 → 顶部「应用 / Application」标签 → 左侧「Cookie」→ 选中 <code>https://www.bilibili.com</code> → 找到 <code>SESSDATA</code> 一行 → 复制「值」列的完整内容，粘贴到上方输入框并保存。</p>
       <p class="desc" style="margin-top:6px;line-height:1.8;color:var(--err,#e5484d)"><b>⚠ 风险须知</b>：SESSDATA <b>等同你的 B 站账号登录凭证</b>。本应用将其<b>明文保存在本机</b>配置文件中，仅随音频请求发送至 B 站官方接口，不上传任何第三方服务器。请勿在他人或公用设备上配置；若怀疑泄露，前往 B 站「设置 → 安全中心 → 退出全部设备登录」可使其立即失效。关闭上方开关即自动删除本地记录。</p>
      </div>` : ''}
-    </div>`;
+    </div>` : ''}`;
 
-  const secs = { playback: secPlayback, appearance: secAppearance, lyrics: secLyrics, providers: secProviders, library: secLibrary, online: secOnline, feature: secFeature, hidden: secHidden, about: secAbout };
+  const secs = { playback: secPlayback, appearance: secAppearance, lyrics: secLyrics, providers: secProviders, library: secLibrary, feature: secFeature, hidden: secHidden, about: secAbout };
   return `<div class="set-page">
    <aside class="set-nav">${SECS.map(([k, n]) => `<div class="set-nav-item" data-sec="${k}" onclick="setNavTo('${k}')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${TI[k]}</svg><span>${n}</span></div>`).join('')}</aside>
    <div class="set-body" id="setBody">${SECS.map(([k, n], i) => `<div class="set-sec" data-sec="${k}"><div class="set-sec-title">${n}</div>${secs[k]}</div>`).join('')}</div></div>`;
