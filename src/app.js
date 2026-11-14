@@ -3135,10 +3135,12 @@ function updateNowRows() {
 }
 function syncBar() {
   // 视频按钮显隐统一在此同步（取代散落调用点，任何音源/状态变化必然一致）：
-  // 仅 B 站音源且有当前曲（biliNow 带 bvid）时显示
+  // 仅 B 站音源且有当前曲（biliNow 带 bvid）时显示；在线曲无歌词，歌词按钮隐藏
   {
     const b = document.getElementById('btnVideo');
     if (b) b.hidden = !(state.src === 'bili' && state.biliNow?.bvid);
+    const bl = document.getElementById('btnLyrics');
+    if (bl) bl.hidden = state.src === 'bili';
   }
   // 队列可能被随机重建，state.queue 只在队列面板打开时同步 → 当前曲以后端推送为准
   // B 站模式：播放条展示 biliNow（在线曲目不入 L.tracks，本地查找必空）
@@ -3420,6 +3422,11 @@ function updateLyricHighlight(init) {
 
 /* ================= 曲目详情 ================= */
 function openTrackDetail() {
+  // 在线曲无歌词/标签详情：封面点击直接打开视频
+  if (state.src === 'bili') {
+    if (state.biliNow?.bvid) openVideo(state.biliNow.bvid, state.biliNow.tid);
+    return;
+  }
   const t = trackById(state.curId) || state.curTrack;
   if (!t) return;
   const row = (k, v, src) => `<tr><td>${k}</td><td>${esc(v)}</td><td>${sbadge(src)}</td></tr>`;
