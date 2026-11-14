@@ -301,9 +301,11 @@ function vPlaylistsAll() {
     return `<div class="h-row"><h1>歌单</h1><span class="sub">0 个</span></div>
       <div class="empty"><b>还没有歌单</b><br>点侧栏「＋ 新建歌单」创建，或在添加 B 站链接时选择在线歌单<br><button class="btn pri" style="margin-top:14px" onclick="uiNewPlaylist()">新建歌单</button></div>`;
   }
+  const ICON_EDIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  const ICON_DEL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
   const acts = (kind, id) => `<div class="pl-card-acts">
-      <button title="重命名" onclick="event.stopPropagation();${kind === 'bili' ? 'uiBiliRename' : 'uiRename'}(${id})">✎</button>
-      <button title="删除" onclick="event.stopPropagation();${kind === 'bili' ? 'uiBiliDelete' : 'uiDelete'}(${id})">🗑</button></div>`;
+      <button title="重命名" onclick="event.stopPropagation();${kind === 'bili' ? 'uiBiliRename' : 'uiRename'}(${id})">${ICON_EDIT}</button>
+      <button title="删除" onclick="event.stopPropagation();${kind === 'bili' ? 'uiBiliDelete' : 'uiDelete'}(${id})">${ICON_DEL}</button></div>`;
   const localCards = local.map(p => `
     <div class="album-card" onclick="go('playlist',${p.id})">
       <div class="cv-wrap">${cover(p.cover, p.name, 150)}${acts('local', p.id)}</div>

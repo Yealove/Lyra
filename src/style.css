@@ -761,8 +761,8 @@ body.light #vinylDisc{box-shadow:0 18px 60px var(--shadow), inset 0 0 0 1px rgba
 }
 .album-card:hover .pl-card-acts { opacity: 1; }
 .pl-card-acts button {
-  width: 24px; height: 24px; border-radius: 6px; border: none; cursor: pointer;
-  background: rgba(0,0,0,.55); color: #fff; font-size: 12px; line-height: 1;
-  display: grid; place-items: center;
+  width: 24px; height: 24px; border-radius: 6px; border: 1px solid rgba(255,255,255,.14);
+  cursor: pointer; background: rgba(0,0,0,.55); color: #fff;
+  display: grid; place-items: center; padding: 0;
 }
-.pl-card-acts button:hover { background: var(--accent); }
+.pl-card-acts button:hover { background: var(--accent); border-color: transparent; }
