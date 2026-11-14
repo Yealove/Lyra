@@ -160,6 +160,9 @@ pub struct BiliShared {
     pub volume: AtomicU32,
     /// 加载错误（resolve/解码失败；ticker 读取后清零）
     pub load_error: Mutex<Option<String>>,
+    /// seek 触发解码器内部 panic 后的恢复请求：目标 ms（u64::MAX=无请求）。
+    /// ticker 取走后重载当前曲并从该位置继续（解码器状态不可信时唯一可靠恢复）
+    pub seek_reload_ms: AtomicU64,
 }
 
 impl BiliShared {
@@ -174,6 +177,7 @@ impl BiliShared {
             cur_tid: AtomicI64::new(-1),
             volume: AtomicU32::new(f32::to_bits(0.8)),
             load_error: Mutex::new(None),
+            seek_reload_ms: AtomicU64::new(u64::MAX),
         }
     }
 }
@@ -324,31 +328,41 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
                 st.playing.store(true, Ordering::Relaxed);
             }
             BiliCmd::Seek(ms) => {
-                // 非法时间长会让 symphonia 内部 Time::new panic 炸掉整个音频线程
-                // （此前点时间轴 → panic → 无声且切歌失效）。钳制到有效区间 + 兜底
-                // catch_unwind：单次 seek 异常只丢这一次操作，线程不死
+                // 非法/越界时间长会让 symphonia 内部 Time::new panic（units.rs
+                // "Invalid range for Time fractional part"）——seek 到流尾时尤其
+                // 容易命中。三层处理：留尾保护距离 + catch_unwind 保线程 +
+                // **失败不更新 pos_base**（否则时间轴跳了、音频没动，两者错位）
                 let dur = st.cur_duration_ms.load(Ordering::Relaxed);
                 let ms = if dur > 0 {
-                    ms.min(dur)
+                    ms.min(dur.saturating_sub(300)) // 留 300ms 尾保护
                 } else {
-                    ms.min(600_000) // 时长未知时上限 10 分钟兜底
+                    ms.min(600_000)
                 };
+                let mut seek_ok = false;
+                let mut panicked = false;
                 if let Some(d) = &dec {
                     if let Some(g) = d.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
                         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             g.try_seek(std::time::Duration::from_millis(ms))
                         }));
                         match r {
-                            Ok(Ok(())) => {}
-                            Ok(Err(_)) => { /* 流不支持 seek，保持原位 */ }
-                            Err(_) => eprintln!("[lyra-bili] seek 内部异常已拦截（音频线程存活）"),
+                            Ok(Ok(())) => seek_ok = true,
+                            Ok(Err(_)) => { /* 流不支持 seek：坐标不动 */ }
+                            Err(_) => panicked = true,
                         }
                     }
                 }
-                st.pos_base_ms.store(ms, Ordering::Relaxed);
-                if st.playing.load(Ordering::Relaxed) {
-                    *st.last_resume.lock().unwrap() = Some(Instant::now());
+                if panicked {
+                    // 解码器状态不可信但线程活着：请求 ticker 重载当前曲并从目标位置续
+                    st.seek_reload_ms.store(ms, Ordering::Relaxed);
+                    eprintln!("[lyra-bili] seek 异常已拦截，标记重载恢复 @{ms}ms");
+                } else if seek_ok {
+                    st.pos_base_ms.store(ms, Ordering::Relaxed);
+                    if st.playing.load(Ordering::Relaxed) {
+                        *st.last_resume.lock().unwrap() = Some(Instant::now());
+                    }
                 }
+                // seek 失败时基线与音频都停在原处——进度条随后由 ticker 回报纠偏
             }
             BiliCmd::Volume(v) => {
                 st.volume.store(f32::to_bits(v), Ordering::Relaxed);

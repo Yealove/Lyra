@@ -1462,6 +1462,19 @@ fn spawn_bili_ticker(app: AppHandle) {
                     fail_streak = 0;
                     continue;
                 }
+                // seek 触发解码器内部异常后的重载恢复：重建 Decoder 从目标位置续播
+                // （解码器状态不可信时唯一可靠的恢复路径，进度与音频保持一致）
+                let reload = st
+                    .seek_reload_ms
+                    .swap(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+                if reload != u64::MAX {
+                    let idx = bp.cur_index.load(std::sync::atomic::Ordering::Relaxed);
+                    bp.pending_pos_ms
+                        .store(reload, std::sync::atomic::Ordering::Relaxed);
+                    eprintln!("[lyra-bili] seek 恢复：重载第 {idx} 曲 @{reload}ms");
+                    let _ = bili_load_and_play(&app, &db_path, &bp, idx);
+                    continue;
+                }
                 let err = st.load_error.lock().unwrap().take();
                 let ended = err.is_some() || bili_audio::check_ended(st, pos);
                 if !ended {

@@ -300,7 +300,11 @@ fn skip_back_a_tiny_bit(
     frac -= 0.0001;
     if frac < 0.0 {
         seconds = seconds.saturating_sub(1);
-        frac = 1.0 - frac;
+        // 负数回补：frac 为负（如 -0.0001）时 +1.0 归一化到 [0,1)。
+        // 原实现误写为 1.0 - frac → 1.0001 > 1.0，symphonia Time::new
+        // 直接 panic（"Invalid range for Time fractional part"）——
+        // 整秒结束的曲目（frac=0.0）seek 到尾部必触发
+        frac = 1.0 + frac;
     }
     Time { seconds, frac }
 }
