@@ -1236,4 +1236,27 @@ mod tests {
             .unwrap();
         assert_eq!(page2, 2, "page 列应写入");
     }
+    /// 诊断：用户反馈解析不对的链接全链路
+    #[test]
+    #[ignore]
+    fn diag_bv1bxw() {
+        let url = "https://www.bilibili.com/video/BV1BxwXzAE7R/?spm_id_from=333.337.search-card.all.click&vd_source=9b1639868ceff6156f3f05ea2a4097af";
+        let r = parse_input(url).unwrap();
+        println!("parse = {r:?}");
+        let bvid = match r { BiliRef::Video { bvid } => bvid, _ => panic!("非视频") };
+        let mut c = BiliClient::new().unwrap();
+        let (title, pages) = c.video_pages(&bvid).unwrap();
+        println!("总标题 = {title}");
+        println!("P 数 = {}", pages.len());
+        for p in &pages {
+            println!("  cid={} dur={} page={} upper={:?} cover={:?} title={}",
+                p.cid, p.duration, p.page, p.upper,
+                p.cover.as_ref().map(|s| &s[..40.min(s.len())]), p.title);
+        }
+        let (cid, urls, size) = c.resolve_audio(&bvid, pages[0].cid).unwrap();
+        println!("resolve cid={cid} urls={} size={size}", urls.len());
+        let rd = crate::bili_audio::HttpRangeReader::new(&urls[0]);
+        println!("HttpRangeReader = {:?}", rd.map(|_| "ok").map_err(|e| e));
+    }
+
 }

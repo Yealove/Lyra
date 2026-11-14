@@ -2880,7 +2880,7 @@ async function biliAddGo(targetPid) {
     box.innerHTML = `
       <div class="bili-pv">
         ${pv.cover ? `<img src="${pv.cover}" referrerpolicy="no-referrer">` : `<div class="cover flat" style="width:64px;height:64px;${cstyle(pv.name)}"><span class="init">${esc(pv.name.slice(0, 2))}</span></div>`}
-        <div style="flex:1;min-width:0"><b>${esc(pv.name)}</b><div class="muted" style="font-size:12px;margin-top:2px">共 ${pv.total} 个视频${targetPid ? ' · 将追加到当前歌单' : ''}</div></div>
+        <div style="flex:1;min-width:0"><b>${esc(pv.name)}</b><div class="muted" style="font-size:12px;margin-top:2px"><span class="pv-kind">合集</span>共 ${pv.total} 个视频${targetPid ? ' · 将追加到当前歌单' : ''}</div></div>
       </div>
       ${targetPid ? '' : `<div class="field" style="margin-top:10px"><label>歌单名称</label>
         <input id="mBiliName" value="${esc(pv.name)}" placeholder="默认合集名，可修改"></div>
@@ -2903,7 +2903,7 @@ async function biliAddGo(targetPid) {
     box.innerHTML = `
       <div class="bili-pv">
         ${pv.cover ? `<img src="${pv.cover}" referrerpolicy="no-referrer">` : ''}
-        <div style="flex:1;min-width:0"><b>${esc(pv.name)}</b><div class="muted" style="font-size:12px;margin-top:2px">视频 · ${fmt(pv.duration)}${pv.upper ? ' · UP：' + esc(pv.upper) : ''}${pv.pages > 1 ? ` · ${pv.pages} 个分 P（每个 P 独立成曲）` : ''}</div></div>
+        <div style="flex:1;min-width:0"><b>${esc(pv.name)}</b><div class="muted" style="font-size:12px;margin-top:2px"><span class="pv-kind">${pv.pages > 1 ? '分P视频' : '单视频'}</span>${pv.pages > 1 ? `${pv.pages} 个分 P · 每个 P 独立成曲 · 总时长 ` : '时长 '}${fmt(pv.duration)}${pv.upper ? ' · UP：' + esc(pv.upper) : ''}</div></div>
       </div>`;
     if (targetPid) {
       btn.textContent = '加入当前歌单'; btn.disabled = false;
