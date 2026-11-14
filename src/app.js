@@ -2611,7 +2611,7 @@ async function mseStart(tid, bvid, wantQuality) {
       `<option value="${v.id}" ${v.id === quality ? 'selected' : ''}>${v.quality}</option>`).join('');
     voQualWrap.style.display = '';
   }
-  voFallbackBtn.textContent = '官方播放器 ↗';
+  voFallbackBtn.textContent = '官方播放器(弹幕) ↗';
 }
 
 /// 协议 URL：macOS/Linux 为 bs://localhost/，Windows(WebView2) 为 http://bs.localhost/
