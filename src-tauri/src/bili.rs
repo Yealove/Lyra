@@ -231,19 +231,20 @@ impl BiliClient {
     }
 
     /// 分 P 完整列表（每个 P 独立曲目：音乐 UP 常用分 P 发专辑）。
-    /// 单 P 视频返回 1 条（等价 video 的信息）
-    pub fn video_pages(&mut self, bvid: &str) -> Result<Vec<Archive>, String> {
+    /// 返回 (视频总标题, 各 P 列表)——预览用总标题，展开成曲用各 P 的 part 名。
+    /// 单 P 视频返回 1 条（title 即视频标题）
+    pub fn video_pages(&mut self, bvid: &str) -> Result<(String, Vec<Archive>), String> {
         let data = self.get_json(&format!("{API}/x/web-interface/view?bvid={bvid}"))?;
         let base = archive_from_json(&data).ok_or("视频信息解析失败")?;
         let upper = data["owner"]["name"].as_str().map(|s| s.to_string());
         let pages = data["pages"].as_array().cloned().unwrap_or_default();
         if pages.is_empty() {
-            let mut a = base;
+            let mut a = base.clone();
             a.cid = data["cid"].as_i64().unwrap_or(0);
             a.upper = upper;
-            return Ok(vec![a]);
+            return Ok((base.title, vec![a]));
         }
-        Ok(pages
+        let list = pages
             .iter()
             .map(|p| Archive {
                 bvid: base.bvid.clone(),
@@ -255,7 +256,8 @@ impl BiliClient {
                 pubdate: base.pubdate,
                 page: p["page"].as_i64().unwrap_or(1),
             })
-            .collect())
+            .collect();
+        Ok((base.title, list))
     }
 
     /// playurl 拉取（resolve_audio / resolve_media / media_manifest 共用）
@@ -819,7 +821,7 @@ pub fn import_season(
 /// 添加单个视频：分 P 视频每个 P 独立成曲（音乐 UP 常用分 P 发专辑）。
 /// 返回 (是否有新增, 首个新曲 tid)
 pub fn add_video(conn: &Connection, client: &mut BiliClient, bvid: &str, pid: i64) -> Result<(bool, i64), String> {
-    let pages = client.video_pages(bvid)?;
+    let (_, pages) = client.video_pages(bvid)?;
     let mut any = false;
     let mut first_tid = 0i64;
     for a in &pages {

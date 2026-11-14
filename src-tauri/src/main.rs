@@ -1520,11 +1520,13 @@ async fn bili_parse_preview(url: String) -> Result<serde_json::Value, String> {
                 }))
             }
             bili::BiliRef::Video { bvid } => {
-                let pages = client.video_pages(&bvid)?;
+                // 预览展示视频总标题 + 总时长（分 P 展开是添加后的事，两者分离）
+                let (title, pages) = client.video_pages(&bvid)?;
                 let v = pages.first().ok_or("视频信息解析失败")?;
+                let total_dur: f64 = pages.iter().map(|p| p.duration).sum();
                 Ok(serde_json::json!({
-                    "kind": "video", "bvid": bvid, "name": v.title,
-                    "cover": v.cover, "duration": v.duration, "upper": v.upper,
+                    "kind": "video", "bvid": bvid, "name": title,
+                    "cover": v.cover, "duration": total_dur, "upper": v.upper,
                     "pages": pages.len(),
                 }))
             }
