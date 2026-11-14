@@ -1212,7 +1212,8 @@ struct BiliPreloaded {
     duration: f64,
     title: String,
 }
-static BILI_PRELOAD: Mutex<Option<BiliPreloaded>> = Mutex::new(None);
+/// 预载双曲槽（下一首 + 下下首）：手动连切多首时也常有命中
+static BILI_PRELOAD: Mutex<Vec<BiliPreloaded>> = Mutex::new(Vec::new());
 
 /// 构造曲目 Decoder（缓存三重校验 → 本地文件；否则 resolve 多档换源 + 解码验证）。
 /// **所有网络 IO 都在本函数**（命令/预载/ ticker 线程调用），音频线程零 IO
@@ -1284,17 +1285,23 @@ fn bili_preload(app: &AppHandle, db_path: &std::path::Path, bp: &BiliPlayer, idx
     if idx < 0 {
         return;
     }
-    if BILI_PRELOAD.lock().unwrap().as_ref().map(|p| p.tid) == Some(tid) {
+    if BILI_PRELOAD.lock().unwrap().iter().any(|p| p.tid == tid) {
         return;
     }
-    *BILI_PRELOAD.lock().unwrap() = None;
     let app2 = app.clone();
     let db2 = db_path.to_path_buf();
     std::thread::Builder::new()
         .name("lyra-bili-preload".into())
         .spawn(move || {
             if let Ok((dec, duration, title)) = bili_build_decoder(&app2, &db2, tid) {
-                *BILI_PRELOAD.lock().unwrap() = Some(BiliPreloaded { tid, dec, duration, title });
+                let mut g = BILI_PRELOAD.lock().unwrap();
+                if !g.iter().any(|p| p.tid == tid) {
+                    g.push(BiliPreloaded { tid, dec, duration, title });
+                    // 槽上限 2：清最旧的
+                    if g.len() > 2 {
+                        g.remove(0);
+                    }
+                }
             }
         })
         .ok();
@@ -1319,14 +1326,25 @@ fn bili_load_and_play(
         .copied()
         .ok_or("播放队列越界")?;
     let (dec, duration, title) = {
-        // 预载命中（take 出来一次性使用——Decoder 不能复用）
+        // 预载命中（取出一次性使用——Decoder 不能复用）；未命中现场构造（含网络，
+        // 先发 loading 事件让前端有即时反馈，避免"点了没反应"的卡感）
         let mut g = BILI_PRELOAD.lock().unwrap();
-        if g.as_ref().map(|p| p.tid) == Some(tid) {
-            let p = g.take().unwrap();
+        if let Some(pos) = g.iter().position(|p| p.tid == tid) {
+            let p = g.remove(pos);
             (p.dec, p.duration, p.title)
         } else {
-            *g = None;
             drop(g);
+            let title: String = rusqlite::Connection::open(db_path)
+                .ok()
+                .and_then(|c| {
+                    c.query_row("SELECT title FROM bili_tracks WHERE id=?1", [tid], |r| r.get(0))
+                        .ok()
+                })
+                .unwrap_or_default();
+            let _ = app.emit(
+                "bili-track-loading",
+                serde_json::json!({ "tid": tid, "title": title }),
+            );
             bili_build_decoder(app, db_path, tid)?
         }
     };
@@ -1345,8 +1363,9 @@ fn bili_load_and_play(
         "bili-track-loaded",
         serde_json::json!({ "tid": tid, "title": title, "index": idx }),
     );
-    // 链式预载下一首（手动切歌后下下首也就绪）
+    // 链式预载下一首 + 下下首（手动连切多首时也常有命中）
     bili_preload(app, db_path, bp, idx + 1);
+    bili_preload(app, db_path, bp, idx + 2);
     Ok(())
 }
 

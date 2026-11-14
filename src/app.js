@@ -3072,9 +3072,9 @@ function syncBar() {
     if (state.src === 'bili' && state.biliNow) {
       const b = state.biliNow;
       npCover.innerHTML = b.cover
-        ? `<div class="cover" style="width:56px;height:56px;border-radius:8px"><img src="${b.cover}" loading="lazy" referrerpolicy="no-referrer"></div>`
+        ? `<div class="cover" style="width:56px;height:56px;border-radius:8px;opacity:${b.loading ? .55 : 1}"><img src="${b.cover}" loading="lazy" referrerpolicy="no-referrer"></div>`
         : cover(null, b.title, 56, 8);
-      npTitle.innerHTML = `${esc(b.title)} <span class="badge b-online" title="B站在线歌单曲目">B站</span>`;
+      npTitle.innerHTML = `${esc(b.title)}${b.loading ? ' <span class="muted" style="font-size:11px">⏳ 加载中…</span>' : ''} <span class="badge b-online" title="B站在线歌单曲目">B站</span>`;
       npArtist.textContent = b.upper ? `UP：${b.upper}` : '哔哩哔哩';
     } else {
       npCover.innerHTML = t ? cover(t.cover, t.album, 56, 8) : cover(null, '好好听歌', 56, 8);
@@ -3745,6 +3745,14 @@ async function doRemoveRoot(path, btn) {
     state.playing = p.playing;
     state.t = p.positionMs / 1000;
     state.dur = p.durationMs / 1000;
+    syncBar();
+  });
+  // 加载即时反馈：切歌/自动推进构造期间（未命中预载时 1-2s 网络）
+  // 立即更新播放条目标曲并标 loading——消除"点了没反应"的卡感
+  listen('bili-track-loading', e => {
+    const { tid, title } = e.payload;
+    state.biliNow = { tid, title: title || '加载中…', cover: state.biliNow?.cover || null, upper: state.biliNow?.upper || null, bvid: null, loading: true };
+    lastNpId = null;
     syncBar();
   });
   listen('bili-track-loaded', e => {
