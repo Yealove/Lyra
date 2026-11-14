@@ -822,6 +822,13 @@ pub fn import_season(
 /// 返回 (是否有新增, 首个新曲 tid)
 pub fn add_video(conn: &Connection, client: &mut BiliClient, bvid: &str, pid: i64) -> Result<(bool, i64), String> {
     let (_, pages) = client.video_pages(bvid)?;
+    // 歌单封面懒填充：歌单无封面时用视频封面（不覆盖合集导入/已有封面）
+    if let Some(cover) = pages.first().and_then(|a| a.cover.as_ref()) {
+        let _ = conn.execute(
+            "UPDATE bili_playlists SET cover=?1, updated_at=?2 WHERE id=?3 AND (cover IS NULL OR cover='')",
+            rusqlite::params![cover, now(), pid],
+        );
+    }
     let mut any = false;
     let mut first_tid = 0i64;
     for a in &pages {
