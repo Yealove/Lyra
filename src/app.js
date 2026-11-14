@@ -63,25 +63,15 @@ function renderSide() {
   const noLyric = L.tracks.filter(t => !t.has_lyrics).length;
   cntLF.textContent = noLyric || '';
   cntFav.textContent = L.tracks.filter(t => t.liked).length || '';
-  plList.innerHTML = L.playlists.map(p => `
-    <div class="nav-item pl-item ${state.view === 'playlist' && state.playlistId === p.id ? 'on' : ''}" onclick="go('playlist',${p.id})">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h12v11H4zM16 8h4v8h-4"/></svg>
-      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span><span class="cnt">${p.count}</span>
-      <span class="pl-acts">
-        <button title="重命名" onclick="event.stopPropagation();uiRename(${p.id})">✎</button>
-        <button title="删除" onclick="event.stopPropagation();uiDelete(${p.id})">🗑</button></span></div>`).join('')
-    // 在线歌单与本地同区展示：▶ 图标 + 在线标签 + 订阅 ● + 追更 NEW 角标
-    + L.biliPlaylists.map(p => `
-      <div class="nav-item pl-item ${state.view === 'online' && state.biliPid === p.id ? 'on' : ''}" onclick="go('online',${p.id})" title="${p.subscribed ? '已订阅，自动追更' : '在线歌单（B站）'}${p.hasNew ? '，有更新' : ''}">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z" fill="currentColor" stroke="none"/></svg>
-        <span style="flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span>
-        ${p.hasNew ? '<span class="badge b-new" style="font-size:9px;padding:0 4px;border-radius:4px;flex:none">NEW</span>' : ''}
-        ${p.subscribed ? '<span style="font-size:9px;opacity:.7;flex:none" title="已订阅">●</span>' : ''}
-        <span class="badge b-online" style="font-size:9px;padding:0 4px;border-radius:4px;flex:none">在线</span>
-        <span style="flex:1"></span><span class="cnt">${p.count}</span>
-        <span class="pl-acts">
-          <button title="重命名" onclick="event.stopPropagation();uiBiliRename(${p.id})">✎</button>
-          <button title="删除" onclick="event.stopPropagation();uiBiliDelete(${p.id})">🗑</button></span></div>`).join('');
+  // 侧栏不再列出歌单明细（改由「歌单」总览页展示）；这里只维护计数
+  const cntPl = document.getElementById('cntPl');
+  if (cntPl) {
+    const total = L.playlists.length + L.biliPlaylists.length;
+    cntPl.textContent = total || '';
+    // 追更未读角标透传到入口（有订阅更新时高亮计数）
+    const hasNew = L.biliPlaylists.some(p => p.hasNew);
+    cntPl.style.color = hasNew ? 'var(--accent)' : '';
+  }
   const totalSec = L.tracks.reduce((n, t) => n + t.duration, 0);
 }
 function renderCrumb() {
@@ -178,6 +168,9 @@ function playSmart() {
 function render() {
   ['albums', 'artists', 'tracks', 'folders', 'stats', 'dups', 'lyricsfetch', 'enrich', 'settings'].forEach(v =>
     document.getElementById('nav-' + v).classList.toggle('on', state.view === v));
+  // 歌单入口：总览/本地详情/在线详情都高亮（歌单是同一个导航项）
+  document.getElementById('nav-playlists')
+    .classList.toggle('on', ['playlists', 'playlist', 'online'].includes(state.view));
   ['favorites', 'recent', 'top'].forEach(k =>
     document.getElementById('nav-' + k).classList.toggle('on', state.view === 'smart' && state.smartKind === k));
   renderSide(); renderCrumb();
@@ -308,19 +301,24 @@ function vPlaylistsAll() {
     return `<div class="h-row"><h1>歌单</h1><span class="sub">0 个</span></div>
       <div class="empty"><b>还没有歌单</b><br>点侧栏「＋ 新建歌单」创建，或在添加 B 站链接时选择在线歌单<br><button class="btn pri" style="margin-top:14px" onclick="uiNewPlaylist()">新建歌单</button></div>`;
   }
+  const acts = (kind, id) => `<div class="pl-card-acts">
+      <button title="重命名" onclick="event.stopPropagation();${kind === 'bili' ? 'uiBiliRename' : 'uiRename'}(${id})">✎</button>
+      <button title="删除" onclick="event.stopPropagation();${kind === 'bili' ? 'uiBiliDelete' : 'uiDelete'}(${id})">🗑</button></div>`;
   const localCards = local.map(p => `
     <div class="album-card" onclick="go('playlist',${p.id})">
-      <div class="cv-wrap">${cover(p.cover, p.name, 150)}</div>
+      <div class="cv-wrap">${cover(p.cover, p.name, 150)}${acts('local', p.id)}</div>
       <div class="album-meta"><div class="t">${esc(p.name)}</div>
         <div class="a">${p.count} 首</div></div></div>`).join('');
   const onlineCards = online.map(p => `
     <div class="album-card" onclick="go('online',${p.id})">
       <div class="cv-wrap">${p.cover
         ? `<div class="cover" style="width:150px;height:150px"><img src="${p.cover}" referrerpolicy="no-referrer" loading="lazy"></div>`
-        : cover(null, p.name, 150)}</div>
+        : cover(null, p.name, 150)}${acts('bili', p.id)}</div>
       <div class="album-meta"><div class="t">${esc(p.name)}</div>
-        <div class="a"><span class="pv-kind">在线</span>${p.count} 首</div></div></div>`).join('');
-  return `<div class="h-row"><h1>歌单</h1><span class="sub">${total} 个（本地 ${local.length} · 在线 ${online.length}）</span></div>
+        <div class="a">${p.hasNew ? '<span class="badge b-new" style="margin-right:4px">NEW</span>' : ''}<span class="pv-kind">在线</span>${p.count} 首</div></div></div>`).join('');
+  return `<div class="h-row"><h1>歌单</h1><span class="sub">${total} 个（本地 ${local.length} · 在线 ${online.length}）</span>
+      <span style="flex:1"></span>
+      <button class="btn pri" onclick="uiNewPlaylist()">＋ 新建歌单</button></div>
     <div class="grid">${localCards}${onlineCards}</div>`;
 }
 
