@@ -138,16 +138,16 @@
   </div>
 </div>
 <div id="videoOverlay" style="display:none" onclick="if(event.target===this)closeVideo()">
-  <button class="vo-close" title="关闭视频（Esc）" onclick="closeVideo()"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   <div class="vo-frame">
     <video id="mseVideo" controls playsinline style="display:none"></video>
     <iframe id="videoFrame" allowfullscreen allow="autoplay; fullscreen; encrypted-media"></iframe>
   </div>
   <div class="vo-bar">
-    <button class="vo-linkbtn" onclick="invoke('bili_login_open').catch(e=>toast(String(e),'err'))" title="扫码登录 B 站：官方窗口解锁高清画质">登录 B 站</button>
+    <button class="vo-linkbtn" id="voSiteBtn" onclick="toggleVideoSite()" title="在 B 站完整视频页（可切画质/弹幕）与纯播放器页之间切换">B站主站 ⇄ player</button>
     <span id="voQualWrap" style="display:none"><select id="voQual" onchange="mseSwitchQuality(this.value)"></select></span>
     <span id="voBuf" class="vo-buf"></span>
     <span style="flex:1"></span>
+    <button class="vo-linkbtn" onclick="closeVideo()" title="关闭视频（Esc）">✕ 关闭视频</button>
     <button id="voFallbackBtn" class="vo-linkbtn" onclick="toggleVideoPlayerMode()" title="切换自建 MSE / B 站官方播放器（偏好会保存）">官方播放器(弹幕) ↗</button>
   </div>
 </div>

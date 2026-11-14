@@ -2486,7 +2486,7 @@ async function loadOnlineView() {
         <div class="ar" style="color:var(--tx2);font-size:12px">${t.pubdate ? fmtDate(t.pubdate) : '—'}</div>
         <div class="du"><span class="dt">${fmt(t.duration)}</span><span class="ops">
           <button class="icobtn" title="看视频（MSE 播放，画质随登录态）" onclick="event.stopPropagation();openVideo('${t.bvid}', ${t.id})">视频</button>
-          ${t.cached ? '' : `<button class="icobtn" title="缓存音频（仅音乐，不含视频画面；缓存后断网可播）" onclick="event.stopPropagation();biliCacheTrack(${t.id})">⤓</button>`}
+          ${t.cached ? '' : `<button class="icobtn" title="缓存音频（仅音乐，不含视频画面；缓存后断网可播）" onclick="event.stopPropagation();biliCacheTrack(${t.id},this)" class="bili-cache-btn" data-tid="${t.id}">⤓</button>`}
           <button class="icobtn" title="在当前歌单隐藏（其他歌单不受影响）" onclick="event.stopPropagation();biliHide(${t.id},true)">隐藏</button>
         </span></div></div>`).join('');
   }
@@ -2580,6 +2580,31 @@ async function openVideo(bvid, tid) {
 /// 官方播放模式：**独立顶层窗口**加载 B 站内嵌播放页（非 iframe）。
 /// 原因：iframe 是跨站子框架，WebKit 拒绝携带 .bilibili.com cookie（实测
 /// 720P+ 选择时提示需登录）；顶层导航是同站请求，登录态/高清/弹幕全部正常。
+/// 官方窗口加载哪种页面：main = B 站完整视频页（画质/弹幕全功能），
+/// player = 纯播放器页（界面最简）。偏好跨曲/重启保持
+function videoSite() {
+  return localStorage.getItem('lyra.videoSite') === 'player' ? 'player' : 'main';
+}
+function syncVideoSiteBtn() {
+  const b = document.getElementById('voSiteBtn');
+  if (b) {
+    b.textContent = videoSite() === 'player' ? 'player ⇄ B站主站' : 'B站主站 ⇄ player';
+  }
+}
+
+/// 切换主站/player 页面并重载当前视频窗口
+function toggleVideoSite() {
+  const next = videoSite() === 'player' ? 'main' : 'player';
+  localStorage.setItem('lyra.videoSite', next);
+  syncVideoSiteBtn();
+  toast(next === 'player' ? '已切换纯播放器页' : '已切换 B 站主站页（可切画质/弹幕）', 'ok');
+  const bvid = MSE?.bvid || MSE_BVID_CACHE || state.biliNow?.bvid;
+  if (!bvid || videoOverlay.style.display === 'none') return;
+  if (localStorage.getItem('lyra.videoPlayer') === 'iframe') {
+    openVideoIframe(bvid, state.biliNow?.page || 1);
+  }
+}
+
 function openVideoIframe(bvid, page) {
   mseTeardown();
   mseVideo.style.display = 'none';
@@ -2590,12 +2615,19 @@ function openVideoIframe(bvid, page) {
   if (!bvid) return;
   const r = document.getElementById('videoOverlay')?.querySelector('.vo-frame')?.getBoundingClientRect();
   if (!r) return;
+  syncVideoSiteBtn();
+  // 抽屉打开时让出右侧空间（切歌重开视频也要保持一致，否则会盖住播放列表）
+  const w = Math.max(320, Math.round(r.width - drawerInset));
   invoke('bili_video_open', {
     bvid, page: page || 1,
     x: Math.round(r.left), y: Math.round(r.top),
-    w: Math.round(r.width), h: Math.round(r.height),
+    w, h: Math.round(r.height),
+    mode: videoSite(),
   }).catch(e => toast(`打开官方播放窗口失败：${e}`, 'err'));
 }
+
+/// 抽屉打开时为它让出的右侧宽度（不隐藏视频——隐藏会让视频区域露出黑底）
+let drawerInset = 0;
 
 /// 官方窗口模式下布局变化时同步位置尺寸
 function syncBiliVideoBounds() {
@@ -2603,9 +2635,12 @@ function syncBiliVideoBounds() {
   if (videoOverlay.style.display === 'none') return;
   const r = videoOverlay.querySelector('.vo-frame')?.getBoundingClientRect();
   if (!r) return;
+  // 抽屉（330px）盖在 HTML 层之上但盖不住原生子 WebView——
+  // 让出右侧空间而不是隐藏，视频继续可见
+  const w = Math.max(320, Math.round(r.width - drawerInset));
   invoke('bili_video_bounds', {
     x: Math.round(r.left), y: Math.round(r.top),
-    w: Math.round(r.width), h: Math.round(r.height),
+    w, h: Math.round(r.height),
   }).catch(() => {});
 }
 
@@ -2848,9 +2883,29 @@ function syncVideoBtn() {
   if (b) b.hidden = !(state.src === 'bili' && state.biliNow?.bvid);
 }
 
-async function biliCacheTrack(tid) {
+async function biliCacheTrack(tid, btn) {
+  // 点击立即反馈（下载在后台线程，完成后事件刷新为「缓」徽标）
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '0%';
+    btn.title = '缓存中…';
+  }
   try { await invoke('bili_cache_track', { tid }); }
-  catch (e) { toast(String(e), 'err'); }
+  catch (e) {
+    toast(String(e), 'err');
+    if (btn) { btn.disabled = false; btn.textContent = '⤓'; btn.title = '缓存音频'; }
+  }
+}
+
+/// 缓存进度：更新对应行按钮的百分比
+function updateCacheBtn(tid, received, total) {
+  const btn = document.querySelector(`.bili-cache-btn[data-tid="${tid}"]`);
+  if (!btn) return;
+  if (total > 0) {
+    btn.textContent = Math.min(99, Math.round(received / total * 100)) + '%';
+  } else {
+    btn.textContent = fmtMBs(received);
+  }
 }
 async function biliCacheAll(pid) {
   try {
@@ -2870,8 +2925,30 @@ async function playBiliPl(pid) {
   try { await invoke('bili_play_tracks', { pid, start: 0 }); state.src = 'bili'; state.biliPid = pid; }
   catch (e) { toast(String(e), 'err'); }
 }
+/// 点击瞬间的乐观反馈：播放条立即切到目标曲并标「⏳ 加载中…」。
+/// 后端的 loading/loaded 事件到达后会刷新为真实状态——目的让点击立刻
+/// 有视觉响应，避免"以为没点到"而反复点
+function biliOptimistic(t) {
+  if (!t || !t.id) return;
+  state.src = 'bili';
+  state.biliNow = { tid: t.id, title: t.title, cover: t.cover, upper: t.upper, bvid: t.bvid, loading: true };
+  lastNpId = null;
+  syncBar();
+}
+
+/// 立即把第 idx 行标记为播放中（不等后端事件回流）
+function markBiliRowPlaying(idx) {
+  document.querySelectorAll('#biliTracks .trk').forEach((el, i) => {
+    el.classList.toggle('playing', i === idx);
+  });
+  document.querySelectorAll('#biliHidList .trk').forEach(el => el.classList.remove('playing'));
+}
+
 async function playBiliAt(idx) {
   if (!BILI_DETAIL) return;
+  biliOptimistic(BILI_DETAIL.tracks?.[idx]); // 立即反馈
+  markBiliRowPlaying(idx);
+  mseInterrupt();
   try {
     // 单击行 = 以当前歌单为队列从该曲播放（队列在 rust 侧重建）
     await invoke('bili_play_tracks', { pid: state.biliPid, start: idx });
@@ -3188,6 +3265,7 @@ function toggleMute() {
   uiVolPop(); // 刷新气泡内容
 }
 function seekClk(ev) {
+  if (officialVideoActive()) return; // 官方播放器模式下进度由 B 站页面控制
   if (!state.dur || !Number.isFinite(state.dur)) return; // 时长异常（NaN/Infinity）不发出 seek
   const r = ev.currentTarget.getBoundingClientRect();
   const sec = state.dur * Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
@@ -3205,9 +3283,14 @@ function seekClk(ev) {
   }
   invoke('seek', { sec });
 }
+/// B 站官方播放器模式（子 WebView 承载 B 站页面，音频由它自己控制）
+const officialVideoActive = () => videoOverlay.style.display !== 'none'
+  && mseVideo.style.display === 'none';
+
 /// activeSource 分发：播放/暂停/上下曲/音量按当前音源路由（本地 Hi-Fi / B站独立管线）。
 /// MSE 视频开着时播放条直接控制视频（音乐已被静音，控制它无意义）
 function togglePlayMain() {
+  if (officialVideoActive()) return; // 官方播放器：播放/暂停由 B 站页面自身控制
   if (state.src === 'bili') {
     if (videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none') {
       if (mseVideo.paused) mseVideo.play().catch(() => {}); else mseVideo.pause();
@@ -3218,9 +3301,19 @@ function togglePlayMain() {
   }
   invoke('toggle_play');
 }
+/// 上一曲/下一曲：点击瞬间给加载反馈（目标曲未知，仅标记当前标题加载中）
+function markBiliSwitching() {
+  if (state.biliNow) {
+    state.biliNow.loading = true;
+    lastNpId = null;
+    syncBar();
+  }
+}
+
 function prevMain() {
   if (state.src === 'bili') {
     mseInterrupt(); // 视频装载/播放立即打断（不等新曲 loaded）
+    markBiliSwitching();
     invoke('bili_prev').catch(e => toast(String(e), 'err'));
     return;
   }
@@ -3229,6 +3322,7 @@ function prevMain() {
 function nextMain() {
   if (state.src === 'bili') {
     mseInterrupt();
+    markBiliSwitching();
     invoke('bili_next').catch(e => toast(String(e), 'err'));
     return;
   }
@@ -3278,6 +3372,10 @@ function syncBar() {
     if (b) b.hidden = !(state.src === 'bili' && state.biliNow?.bvid);
     const bl = document.getElementById('btnLyrics');
     if (bl) bl.hidden = state.src === 'bili';
+    // 官方播放器播放时：播放/暂停与进度拖动交给 B 站页面（禁用底部控制，
+    // 否则点了会开播音乐造成叠音）
+    const pb = document.getElementById('btnPlay');
+    if (pb) pb.disabled = officialVideoActive();
     // 功能图标显隐分清两种状态：均衡器/倍速/A-B 仅在「视频播放中」隐藏
     // （在线歌单播歌曲时保持显示）；歌词按音源隐藏（在线歌曲无歌词）；
     // 睡眠定时保留（双源均生效）
@@ -3371,10 +3469,13 @@ async function renderQueueList(force = false) {
   if (nowEl) qList.scrollTop = Math.max(0, nowEl.offsetTop - qList.clientHeight / 2 + nowEl.offsetHeight / 2);
 }
 /// B 站队列：查库拼信息（封面直连 + UP 主行），点击跳播；不支持单项移除
+let BILI_QUEUE = []; // 后端队列快照（点击时立即显示曲目信息用）
+
 async function renderBiliQueue() {
   let v;
   try { v = await invoke('bili_queue_list'); } catch { return; }
   const q = v.tracks || [], idx = v.index ?? -1;
+  BILI_QUEUE = q;
   const sig = 'b:' + q.map(x => x.id).join(',') + '|' + idx;
   if (sig === lastQSig) return;
   lastQSig = sig;
@@ -3389,8 +3490,19 @@ async function renderBiliQueue() {
   const nowEl = qList.querySelector('.q-item.now');
   if (nowEl) qList.scrollTop = Math.max(0, nowEl.offsetTop - qList.clientHeight / 2 + nowEl.offsetHeight / 2);
 }
+/// 队列项立即选中（.now）
+function markQueueNow(k) {
+  document.querySelectorAll('#qList .q-item').forEach((el, i) => {
+    el.classList.toggle('now', i === k);
+  });
+}
+
 async function biliQueueAt(k) {
+  markQueueNow(k);
   mseInterrupt();
+  // 点击瞬间用后端队列快照做乐观反馈（此前取 state.queue 恒为空 → 无 loading）
+  const q = BILI_QUEUE[k];
+  if (q) biliOptimistic({ id: q.id, title: q.title, cover: q.cover, upper: q.artist });
   try { await invoke('bili_queue_jump', { index: k }); } catch (e) { toast(String(e), 'err'); }
 }
 async function playQueueAt(k) { try { await invoke('queue_jump', { index: k }); } catch (e) { toast(String(e), 'err'); } }
@@ -3404,8 +3516,18 @@ function toggleWiki() {
 }
 function toggleDrawer() {
   const open = drawer.classList.contains('open');
-  if (open) { drawer.classList.remove('open'); btnQueue.classList.remove('on'); }
-  else { drawer.classList.add('open'); btnQueue.classList.add('on'); renderQueueList(true).then(scrollDrawerToNow); }
+  if (open) {
+    drawer.classList.remove('open'); btnQueue.classList.remove('on');
+    drawerInset = 0;
+    syncBiliVideoBounds();
+  } else {
+    drawer.classList.add('open'); btnQueue.classList.add('on');
+    // 子 WebView 是原生层，永远盖在 HTML 之上：抽屉打开时让出右侧 340px，
+    // 视频缩窄但继续可见（此前直接隐藏，视频区露出黑底）
+    drawerInset = 340;
+    syncBiliVideoBounds();
+    renderQueueList(true).then(scrollDrawerToNow);
+  }
 }
 // 抽屉外点击收起：不挡任何交互（无实体遮罩层），弹窗/菜单/toast 内的点击不触发
 document.addEventListener('click', ev => {
@@ -3416,6 +3538,8 @@ document.addEventListener('click', ev => {
   }
   drawer.classList.remove('open');
   btnQueue.classList.remove('on');
+  drawerInset = 0;
+  syncBiliVideoBounds();
 });
 /* ---- 抽屉双 tab：播放队列 / 当前专辑 ---- */
 let drawerTab = 'queue';
@@ -3938,8 +4062,13 @@ async function doRemoveRoot(path, btn) {
   }
   // 视频覆盖层：Esc 关闭（音乐从暂停点继续）
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeVideo(); });
-  // 官方视频窗口跟随主窗口尺寸变化
-  window.addEventListener('resize', () => { syncBiliVideoBounds(); });
+  // 官方视频窗口跟随主窗口尺寸变化（防抖：拖动窗口边时 resize 事件极密集，
+  // 每次都会跨进程设置窗口位置尺寸）
+  let boundsTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(boundsTimer);
+    boundsTimer = setTimeout(syncBiliVideoBounds, 180);
+  });
   // 视频独立音量记忆：用户在视频控件上的调节跨视频保持（不再被播放器音量覆盖）
   document.getElementById('mseVideo')?.addEventListener('volumechange', () => {
     MSE_VIDEO_VOL = document.getElementById('mseVideo').volume;
@@ -4083,12 +4212,21 @@ async function doRemoveRoot(path, btn) {
     if (state.view === 'online') loadOnlineView();
   });
   // 缓存完成：更新详情缓存标记并局部重绘（进度事件量大不做 UI，下载快）
+  listen('bili-cache-progress', e => {
+    const { tid, received, total } = e.payload;
+    updateCacheBtn(tid, received, total);
+  });
   listen('bili-cache-done', e => {
     const { tid, error } = e.payload;
     const t = BILI_DETAIL?.tracks?.find(x => x.id === tid);
     if (t) t.cached = !error;
     if (state.view === 'online') loadOnlineView();
-    if (error) toast(`缓存失败：${error}`, 'err');
+    if (error) {
+      toast(`缓存失败：${error}`, 'err');
+      // 列表未重绘时也把按钮恢复为可重试状态
+      const btn = document.querySelector(`.bili-cache-btn[data-tid="${tid}"]`);
+      if (btn) { btn.disabled = false; btn.textContent = '⤓'; }
+    }
   });
   listen('enrich-progress', e => {
     const { done, total, title } = e.payload;

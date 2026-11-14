@@ -9,7 +9,9 @@ use serde::Serialize;
 use std::sync::Mutex;
 use std::time::Duration;
 
-const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+/// 桌面 Chrome UA：B 站（含登录页）按 UA 判浏览器版本，WebView 默认
+/// （Safari/605.x 无 Chrome 标识）会被判定「浏览器版本低」
+pub const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 const API: &str = "https://api.bilibili.com";
 const REFERER: &str = "https://www.bilibili.com/";
 /// 请求间隔（礼貌限流：146 首合集导入 ≈ 45s）
@@ -76,10 +78,14 @@ fn guest_cookie() -> Result<String, String> {
 pub fn cdn_client() -> Result<reqwest::blocking::Client, String> {
     let mut h = reqwest::header::HeaderMap::new();
     h.insert(reqwest::header::REFERER, REFERER.parse().unwrap());
+    // 注意：**不能设总超时**。以前 `.timeout(10s)` 是整请求时限，
+    // 缓存整首音频要数十秒到数分钟 → 必然在 10 秒处被掐断，
+    // 报 "error decoding response body"（下载中断）。
+    // 只保留连接超时：连接建立慢会失败，但连续传输时长不受限。
     reqwest::blocking::Client::builder()
         .user_agent(UA)
         .default_headers(h)
-        .timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| format!("构建 HTTP 客户端失败: {e}"))
 }
@@ -1048,24 +1054,85 @@ pub fn download_track(
         };
         let total = resp.content_length().unwrap_or(hint_size);
         use std::io::{Read, Write};
-        let mut file = std::fs::File::create(&part).map_err(|e| format!("创建临时文件失败: {e}"))?;
-        let mut reader = resp;
-        let mut buf = [0u8; 64 * 1024];
-        let (mut received, mut last_tick) = (0u64, 0u64);
+        // 断点续传：中断后带 Range 从已下载位置继续（最多 3 次）。
+        // 长音频（几十分钟）偶发断流常见，重下整个文件代价太大
+        let mut received = 0u64;
+        let mut attempt = 0u32;
+        let mut complete = false;
+        let mut first: Option<reqwest::blocking::Response> = Some(resp);
         loop {
-            let n = reader.read(&mut buf).map_err(|e| format!("下载中断: {e}"))?;
-            if n == 0 {
+            let mut file = if received == 0 {
+                std::fs::File::create(&part)
+            } else {
+                std::fs::OpenOptions::new().append(true).open(&part)
+            }
+            .map_err(|e| format!("创建临时文件失败: {e}"))?;
+            let mut reader: Box<dyn Read> = if let Some(r) = first.take() {
+                Box::new(r)
+            } else {
+                match http
+                    .get(url)
+                    .header(reqwest::header::RANGE, format!("bytes={received}-"))
+                    .send()
+                {
+                    Ok(r) if r.status().is_success() => Box::new(r),
+                    Ok(r) => {
+                        last_err = format!("续传 HTTP {}", r.status());
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = e.to_string();
+                        break;
+                    }
+                }
+            };
+            let mut buf = [0u8; 64 * 1024];
+            let mut last_tick = received;
+            let mut err_here: Option<String> = None;
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => {
+                        complete = true;
+                        break;
+                    }
+                    Ok(n) => {
+                        if let Err(e) = file.write_all(&buf[..n]) {
+                            err_here = Some(format!("写盘失败: {e}"));
+                            break;
+                        }
+                        received += n as u64;
+                        // 进度节流：每 512KB 回调一次（避免事件风暴）
+                        if received - last_tick >= 512 * 1024
+                            || (total > 0 && received >= total)
+                        {
+                            last_tick = received;
+                            progress(received, total);
+                        }
+                    }
+                    Err(e) => {
+                        err_here = Some(format!("下载中断: {e}"));
+                        break;
+                    }
+                }
+            }
+            drop(file);
+            if complete {
                 break;
             }
-            file.write_all(&buf[..n]).map_err(|e| format!("写盘失败: {e}"))?;
-            received += n as u64;
-            // 进度节流：每 512KB 回调一次（单曲 6-9MB，避免事件风暴）
-            if received - last_tick >= 512 * 1024 || received >= total {
-                last_tick = received;
-                progress(received, total);
+            attempt += 1;
+            last_err = err_here.unwrap_or_else(|| "未知错误".into());
+            eprintln!(
+                "[lyra-bili] 缓存中断（已下 {received} 字节，第 {attempt} 次续传）: {last_err}"
+            );
+            if attempt >= 3 {
+                break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(800));
         }
-        drop(file);
+        if !complete {
+            let _ = std::fs::remove_file(&part);
+            continue; // 换下一个候选 URL
+        }
         std::fs::rename(&part, &dst).map_err(|e| {
             let _ = std::fs::remove_file(&part);
             format!("缓存落盘失败: {e}")

@@ -1254,7 +1254,15 @@ fn bili_build_decoder(
             let _ = std::fs::remove_file(bili::cache_path(app, &bvid, cid));
             let _ = conn.execute("UPDATE bili_tracks SET cached=0 WHERE id=?1", [tid]);
         }
-        let (cid_new, urls, _size) = client.resolve_audio(&bvid, cid)?;
+        // 命中 URL 缓存直接跳过 resolve（1-2s 网络）
+        let (cid_new, urls, _size) = match cached_urls(&bvid, cid) {
+            Some(u) => (cid, u, 0u64),
+            None => {
+                let r = client.resolve_audio(&bvid, cid)?;
+                store_urls(&bvid, r.0, &r.1);
+                r
+            }
+        };
         if cid_new != cid {
             cid = cid_new;
             let _ = conn.execute(
@@ -1308,8 +1316,8 @@ fn bili_preload(app: &AppHandle, db_path: &std::path::Path, bp: &BiliPlayer, idx
                 let mut g = BILI_PRELOAD.lock().unwrap();
                 if !g.iter().any(|p| p.tid == tid) {
                     g.push(BiliPreloaded { tid, dec, duration, title });
-                    // 槽上限 2：清最旧的
-                    if g.len() > 2 {
+                    // 槽上限 4：清最旧的
+                    if g.len() > 4 {
                         g.remove(0);
                     }
                 }
@@ -1317,6 +1325,34 @@ fn bili_preload(app: &AppHandle, db_path: &std::path::Path, bp: &BiliPlayer, idx
         })
         .ok();
 }
+
+/// 流 URL 缓存（B 站 playurl 地址约 2 小时有效）：预载/切歌/重播复用，
+/// 跳过每次 1-2 秒的 resolve 网络往返——点击到出声的主要延迟来源
+static URL_CACHE: Mutex<Vec<((String, i64), Vec<String>, std::time::Instant)>> =
+    Mutex::new(Vec::new());
+
+fn cached_urls(bvid: &str, cid: i64) -> Option<Vec<String>> {
+    let g = URL_CACHE.lock().unwrap();
+    g.iter()
+        .find(|((b, c), _, t)| b == bvid && *c == cid && t.elapsed().as_secs() < 1800)
+        .map(|(_, u, _)| u.clone())
+}
+
+fn store_urls(bvid: &str, cid: i64, urls: &[String]) {
+    if cid <= 0 {
+        return;
+    }
+    let mut g = URL_CACHE.lock().unwrap();
+    g.retain(|((b, c), _, _)| !(b == bvid && *c == cid));
+    g.push(((bvid.to_string(), cid), urls.to_vec(), std::time::Instant::now()));
+    if g.len() > 64 {
+        g.remove(0);
+    }
+}
+
+/// 切歌代际：连续快速点击时只让最新一次落地——旧请求在构造完成后发现
+/// 已被超越即放弃，避免"一个加载好播出声音后才切下一个"的排队现象
+static SWITCH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// 构造第 idx 曲播放源并发 Play 命令（ticker 自动推进与手动播放共用）。
 /// 预载命中 → 零网络即时切换；未命中 → 现场构造；播完顺手预载下一首
@@ -1336,6 +1372,8 @@ fn bili_load_and_play(
         .get(idx as usize)
         .copied()
         .ok_or("播放队列越界")?;
+    // 本次切歌的代际号：构造耗时（网络）期间若又有新点击，本次作废
+    let gen = SWITCH_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let (dec, duration, title) = {
         // 预载命中（取出一次性使用——Decoder 不能复用）；未命中现场构造（含网络，
         // 先发 loading 事件让前端有即时反馈，避免"点了没反应"的卡感）
@@ -1375,9 +1413,10 @@ fn bili_load_and_play(
         "bili-track-loaded",
         serde_json::json!({ "tid": tid, "title": title, "index": idx }),
     );
-    // 链式预载下一首 + 下下首（手动连切多首时也常有命中）
-    bili_preload(app, db_path, bp, idx + 1);
-    bili_preload(app, db_path, bp, idx + 2);
+    // 链式预载后 3 首（乱序点击也常有命中；命中即零网络切换）
+    for k in 1..=3 {
+        bili_preload(app, db_path, bp, idx + k);
+    }
     Ok(())
 }
 
@@ -2187,20 +2226,54 @@ async fn bili_prev(app: AppHandle) -> Result<(), String> {
 /// 视频窗口相对主窗口内容区的位置尺寸（逻辑像素）——主窗口移动时据此重定位
 static VIDEO_RECT: Mutex<Option<(f64, f64, f64, f64)>> = Mutex::new(None);
 
-/// 视频窗口的绝对位置：主窗口内容区左上角（物理）+ 相对偏移*scale
-fn video_window_pos(app: &AppHandle) -> Option<(f64, f64)> {
-    let rect = (*VIDEO_RECT.lock().unwrap())?;
-    let main = app.get_webview_window("main")?;
-    let origin = main.inner_position().ok()?;
-    let scale = main.scale_factor().ok()?;
-    Some((
-        (origin.x as f64 + rect.0 * scale) / scale,
-        (origin.y as f64 + rect.1 * scale) / scale,
-    ))
+/// 视频子 WebView 的 label：**嵌在主窗口内**（Window::add_child），不是独立窗口。
+/// 这样既有同站登录态（画质/弹幕全功能），又没有跨窗口焦点切换与层级遮挡问题
+const VIDEO_WV: &str = "bili-video";
+/// 子 WebView 句柄（add_child 返回值；后续定位/显隐/关闭都走它，
+/// 避免依赖 unstable feature 的 Manager::get_webview）
+static VIDEO_WEBVIEW: Mutex<Option<tauri::Webview>> = Mutex::new(None);
+
+/// 取子 WebView 句柄副本
+fn video_webview() -> Option<tauri::Webview> {
+    VIDEO_WEBVIEW.lock().unwrap().clone()
 }
 
-/// 打开官方播放窗口（顶层导航：同站请求，cookie 必然携带，不受 WebKit
-/// 跨站 iframe 限制；画质随登录态）。rect 为相对主窗口内容区的逻辑坐标。
+/// 注入脚本：player 模式隐藏弹幕发送框；main 模式打开即触发网页全屏
+fn bili_video_script(player_mode: bool) -> &'static str {
+    if player_mode {
+        r#"(function(){
+             function add(){
+               var st=document.createElement('style');
+               st.textContent =
+                 '.bilibili-player-video-sendbar,.bilibili-player-video-inputbar,'+
+                 '.bilibili-player-video-danmaku-tips,.bilibili-player-video-btn-send,'+
+                 '.bpx-player-sending-area,.bpx-player-dm-wrap,.bpx-player-sending-bar,'+
+                 '.bpx-player-sending-area-wrapper,.bpx-player-dm-sender,'+
+                 '.bpx-player-sending-area-container,.bpx-player-ctrl-dm-sending{display:none!important}';
+               (document.head||document.documentElement).appendChild(st);
+             }
+             if(document.head)add();else document.addEventListener('DOMContentLoaded',add,{once:true});
+             var n=0,iv=setInterval(function(){
+               var inp=document.querySelector('input[placeholder*="弹幕"],textarea[placeholder*="弹幕"]');
+               if(inp){
+                 var box=inp;
+                 for(var i=0;i<3&&box.parentElement;i++)box=box.parentElement;
+                 box.style.display='none';
+                 clearInterval(iv);
+               }
+               if(++n>120)clearInterval(iv);
+             },500);
+           })();"#
+    } else {
+        r#"(function(){var n=0;var iv=setInterval(function(){
+             var b=document.querySelector('.bpx-player-ctrl-web');
+             if(b){b.click();clearInterval(iv);}
+             if(++n>80)clearInterval(iv);
+           },250);})();"#
+    }
+}
+
+/// 打开视频（主窗口内嵌子 WebView）。rect 为主窗口客户区内逻辑坐标。
 #[tauri::command]
 async fn bili_video_open(
     app: AppHandle,
@@ -2210,65 +2283,69 @@ async fn bili_video_open(
     y: f64,
     w: f64,
     h: f64,
+    mode: Option<String>,
 ) -> Result<(), String> {
+    let player_mode = mode.as_deref() == Some("player");
     *VIDEO_RECT.lock().unwrap() = Some((x, y, w, h));
-    let main = app.get_webview_window("main").ok_or("主窗口不存在")?;
-    let origin = main.inner_position().map_err(|e| e.to_string())?;
-    let scale = main.scale_factor().map_err(|e| e.to_string())?;
-    // 官方外链播放器（纯播放器页面：无推荐/评论/页头，最接近内嵌体验）。
-    // 顶层窗口携带 .bilibili.com 的 SESSDATA → 画质随登录态解锁
-    let url = format!(
-        "https://player.bilibili.com/player.html?bvid={bvid}&page={page}&high_quality=1&danmaku=1&autoplay=1"
-    );
+    let url = if player_mode {
+        // 站内黑板播放器：纯播放器界面 + 同站 cookie（外链 player.bilibili.com
+        // 点清晰度会暂停且不切换）
+        format!(
+            "https://www.bilibili.com/blackboard/html5player.html?bvid={bvid}&page={page}&autoplay=1&danmaku=1"
+        )
+    } else {
+        // B 站完整视频页：画质/弹幕/字幕全功能
+        format!("https://www.bilibili.com/video/{bvid}/?p={page}&autoplay=1&danmaku=1")
+    };
     let url = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
-    // 已存在则复用（勿 close：CloseRequested 与销毁是异步的，立刻重建会撞 label）
-    if let Some(old) = app.get_webview_window("bili-video") {
-        let _ = old.navigate(url);
-        let _ = old.set_size(tauri::LogicalSize::new(w, h));
-        let _ = old.set_position(tauri::LogicalPosition::new(
-            (origin.x as f64 + x * scale) / scale,
-            (origin.y as f64 + y * scale) / scale,
-        ));
-        let _ = old.show();
+    // 复用已存在的子 WebView（切歌/切模式）：导航 + 重定位
+    if let Some(wv) = video_webview() {
+        let _ = wv.navigate(url);
+        let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
+        let _ = wv.set_size(tauri::LogicalSize::new(w, h));
+        let _ = wv.show();
         return Ok(());
     }
-    tauri::WebviewWindowBuilder::new(&app, "bili-video", tauri::WebviewUrl::External(url))
-        .title("Lyra 视频")
-        .decorations(false)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .parent(&main)
-        .map_err(|e| e.to_string())?
-        .inner_size(w, h)
-        .position(
-            (origin.x as f64 + x * scale) / scale,
-            (origin.y as f64 + y * scale) / scale,
+    let main = app.get_window("main").ok_or("主窗口不存在")?;
+    let builder = tauri::WebviewBuilder::new(VIDEO_WV, tauri::WebviewUrl::External(url))
+        // 子 webview 同样不继承配置里的 UA（B 站按 UA 判浏览器版本）
+        .user_agent(bili::UA)
+        .initialization_script(bili_video_script(player_mode));
+    let wv = main
+        .add_child(
+            builder,
+            tauri::LogicalPosition::new(x, y),
+            tauri::LogicalSize::new(w, h),
         )
-        .build()
         .map_err(|e| e.to_string())?;
+    *VIDEO_WEBVIEW.lock().unwrap() = Some(wv);
     Ok(())
 }
 
-/// 更新视频窗口位置尺寸（前端布局变化：resize/侧栏折叠等）
+/// 更新视频子 WebView 位置尺寸（布局变化：resize/侧栏折叠等）
 #[tauri::command]
-fn bili_video_bounds(app: AppHandle, x: f64, y: f64, w: f64, h: f64) {
+async fn bili_video_bounds(app: AppHandle, x: f64, y: f64, w: f64, h: f64) {
     *VIDEO_RECT.lock().unwrap() = Some((x, y, w, h));
-    if let Some(win) = app.get_webview_window("bili-video") {
-        if let Some((px, py)) = video_window_pos(&app) {
-            let _ = win.set_position(tauri::LogicalPosition::new(px, py));
-        }
-        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+    if let Some(wv) = video_webview() {
+        let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
+        let _ = wv.set_size(tauri::LogicalSize::new(w, h));
+    }
+}
+
+/// 显示/隐藏视频子 WebView：抽屉（队列/专辑面板）打开时隐藏，
+/// 避免盖住主界面 UI；隐藏期间视频继续播放
+#[tauri::command]
+async fn bili_video_set_visible(_app: AppHandle, on: bool) {
+    if let Some(wv) = video_webview() {
+        let _ = if on { wv.show() } else { wv.hide() };
     }
 }
 
 #[tauri::command]
-fn bili_video_close(app: AppHandle) {
+async fn bili_video_close(_app: AppHandle) {
     *VIDEO_RECT.lock().unwrap() = None;
-    if let Some(win) = app.get_webview_window("bili-video") {
-        // destroy 立即销毁：close() 会走 CloseRequested（可能被后台播放逻辑
-        // hide 或因异步延迟导致随后 open 撞 label）
-        let _ = win.destroy();
+    if let Some(wv) = VIDEO_WEBVIEW.lock().unwrap().take() {
+        let _ = wv.close();
     }
 }
 
@@ -2286,6 +2363,8 @@ async fn bili_login_open(app: AppHandle) -> Result<(), String> {
         .parse::<tauri::Url>()
         .map_err(|e| e.to_string())?;
     tauri::WebviewWindowBuilder::new(&app, "bili-login", tauri::WebviewUrl::External(url))
+        // 登录页对 UA 检测最严：不设则报「浏览器版本低」
+        .user_agent(bili::UA)
         .title("登录 B 站（扫码后自动完成）")
         .inner_size(520.0, 720.0)
         .build()
@@ -2318,9 +2397,10 @@ async fn bili_login_open(app: AppHandle) -> Result<(), String> {
                         let _ = std::fs::write(db::db_path(&app2).with_file_name("config.json"), s);
                     }
                     bili::set_sessdata(&sd);
-                    let _ = win.destroy();
-                    // 已打开的视频窗口重新加载，让播放器以登录态重新请求画质
-                    if let Some(vw) = app2.get_webview_window("bili-video") {
+                    // **不自动关闭**：用户可在站内调整画质偏好等设置后自行关闭
+                    // （登录窗口与视频窗口同源 www.bilibili.com，localStorage
+                    // 中的画质偏好共享——在任一窗口设置，另一个窗口立即跟随）
+                    if let Some(vw) = video_webview() {
                         let _ = vw.eval("location.reload()");
                     }
                     let _ = app2.emit("bili-login-ok", serde_json::json!({ "ok": true }));
@@ -2397,8 +2477,8 @@ async fn bili_logout(app: AppHandle) -> Result<String, String> {
         if let Some(w) = app.get_webview_window("bili-login") {
             let _ = w.destroy();
         }
-        if let Some(w) = app.get_webview_window("bili-video") {
-            let _ = w.destroy();
+        if let Some(wv) = VIDEO_WEBVIEW.lock().unwrap().take() {
+            let _ = wv.close();
         }
         let _ = app.emit("bili-logout-ok", serde_json::json!({ "ok": true }));
         Ok("已清除登录状态".to_string())
@@ -4453,26 +4533,6 @@ fn main() {
                     }
                 }
             }
-            // 主窗口移动/缩放：视频窗口跟随（顶层视频窗盖在内容区上）。
-            // **只处理 main**：否则视频窗口被 set_position/set_size 后自身触发
-            // Moved/Resized → 再次设置 → 无限递归，主线程卡死（音频线程独立，声音仍正常）
-            if window.label() == "main"
-                && matches!(
-                    event,
-                    tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
-                )
-            {
-                let app = window.app_handle();
-                if let Some(win) = app.get_webview_window("bili-video") {
-                    if let (Some(r), Some((px, py))) = (
-                        *VIDEO_RECT.lock().unwrap(),
-                        video_window_pos(app),
-                    ) {
-                        let _ = win.set_position(tauri::LogicalPosition::new(px, py));
-                        let _ = win.set_size(tauri::LogicalSize::new(r.2, r.3));
-                    }
-                }
-            }
             // 第三重保险：窗口关闭/销毁时保存（点 ✕ 的第一现场）
             if matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
                 save_session(window.app_handle());
@@ -4934,6 +4994,7 @@ fn main() {
             bili_video_open,
             bili_video_bounds,
             bili_video_close,
+            bili_video_set_visible,
             bili_bind_source,
             bili_set_subscribed,
             bili_sync_playlist,
