@@ -163,6 +163,8 @@ pub struct BiliShared {
     /// seek 触发解码器内部 panic 后的恢复请求：目标 ms（u64::MAX=无请求）。
     /// ticker 取走后重载当前曲并从该位置继续（解码器状态不可信时唯一可靠恢复）
     pub seek_reload_ms: AtomicU64,
+    /// 本曲是否已尝试过重载恢复（同一曲只试一次，防"重载→seek→再 panic"死循环）
+    pub seek_reload_tried: AtomicBool,
 }
 
 impl BiliShared {
@@ -178,6 +180,7 @@ impl BiliShared {
             volume: AtomicU32::new(f32::to_bits(0.8)),
             load_error: Mutex::new(None),
             seek_reload_ms: AtomicU64::new(u64::MAX),
+            seek_reload_tried: AtomicBool::new(false),
         }
     }
 }
@@ -308,6 +311,9 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
                 st.loaded.store(true, Ordering::Relaxed);
                 st.cur_duration_ms.store((duration * 1000.0) as u64, Ordering::Relaxed);
                 st.cur_tid.store(tid, Ordering::Relaxed);
+                // 新解码器：允许本轮再走一次重载恢复
+                st.seek_reload_tried.store(false, Ordering::Relaxed);
+                st.seek_reload_ms.store(u64::MAX, Ordering::Relaxed);
             }
             BiliCmd::Pause => {
                 if let Some(s) = &sink {
@@ -353,9 +359,14 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
                     }
                 }
                 if panicked {
-                    // 解码器状态不可信但线程活着：请求 ticker 重载当前曲并从目标位置续
-                    st.seek_reload_ms.store(ms, Ordering::Relaxed);
-                    eprintln!("[lyra-bili] seek 异常已拦截，标记重载恢复 @{ms}ms");
+                    // 解码器状态不可信但线程活着：请求 ticker 重载当前曲并从目标位置续。
+                    // 同一曲只恢复一次——否则"重载 → seek 再次 panic → 再重载"无限循环
+                    if st.seek_reload_tried.swap(true, Ordering::Relaxed) {
+                        eprintln!("[lyra-bili] seek 异常（本曲已恢复过，放弃该次 seek，保持原位）");
+                    } else {
+                        st.seek_reload_ms.store(ms, Ordering::Relaxed);
+                        eprintln!("[lyra-bili] seek 异常已拦截，标记重载恢复 @{ms}ms");
+                    }
                 } else if seek_ok {
                     st.pos_base_ms.store(ms, Ordering::Relaxed);
                     if st.playing.load(Ordering::Relaxed) {

@@ -177,9 +177,13 @@ impl Source for SymphoniaDecoder {
     fn try_seek(&mut self, pos: Duration) -> Result<(), source::SeekError> {
         use symphonia::core::formats::{SeekMode, SeekTo};
 
-        let seek_beyond_end = self
-            .total_duration()
-            .is_some_and(|dur| dur.saturating_sub(pos).as_millis() < 1);
+        // 尾部判定必须建立在可信的总时长上：fragmented MP4 的 moov/mvhd
+        // 时长常为 0 或仅首段时长，用它判定会把任意位置误判成"超出尾部"
+        // 而静默 seek 回开头（时间轴与音频错位的另一半来源）。
+        // 时长 <1s 视为不可信，跳过此分支交由 symphonia 自身处理
+        let seek_beyond_end = self.total_duration().is_some_and(|dur| {
+            dur.as_millis() > 1000 && dur.saturating_sub(pos).as_millis() < 1
+        });
 
         let time = if seek_beyond_end {
             let time = self.total_duration.expect("if guarantees this is Some");
@@ -297,15 +301,21 @@ fn skip_back_a_tiny_bit(
         mut frac,
     }: Time,
 ) -> Time {
+    // frac 合法性兜底：fragmented MP4 的 moov/mvhd 时长不可靠（常为 0 或首段
+    // 时长），total_duration 换算可能产生 NaN/Inf——NaN 参与比较恒 false，
+    // 下面的负数回补分支接不住，非法 frac 直达 symphonia calc_timestamp 的
+    // assert → "Invalid range for Time fractional part" panic
+    if !frac.is_finite() {
+        frac = 0.0;
+    }
     frac -= 0.0001;
     if frac < 0.0 {
         seconds = seconds.saturating_sub(1);
         // 负数回补：frac 为负（如 -0.0001）时 +1.0 归一化到 [0,1)。
-        // 原实现误写为 1.0 - frac → 1.0001 > 1.0，symphonia Time::new
-        // 直接 panic（"Invalid range for Time fractional part"）——
-        // 整秒结束的曲目（frac=0.0）seek 到尾部必触发
+        // 原实现误写为 1.0 - frac → 1.0001 > 1.0，同样违反取值范围
         frac = 1.0 + frac;
     }
+    let frac = frac.clamp(0.0, 0.999_999_94);
     Time { seconds, frac }
 }
 
