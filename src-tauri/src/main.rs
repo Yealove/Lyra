@@ -1233,11 +1233,13 @@ fn bili_load_and_play(
         let p = bili::cache_path(app, &bvid);
         p.is_file() && bili_audio::probe_file_decodes(&p)
     };
-    let src: Box<dyn bili_audio::ReadSeek> = if cache_ok {
-        Box::new(std::io::BufReader::new(
-            std::fs::File::open(bili::cache_path(app, &bvid))
-                .map_err(|e| format!("打开缓存失败: {e}"))?,
-        ))
+    // **Decoder 构造（含 probe 网络读）在本线程完成**——音频线程只做 sink 操作，
+    // 任何同步 IO 进音频线程都会阻塞 Pause/切歌命令（CDN 慢时悬挂 10s+ 的根因）
+    let dec: rodio::Decoder<Box<dyn bili_audio::ReadSeek>> = if cache_ok {
+        let f = std::fs::File::open(bili::cache_path(app, &bvid))
+            .map_err(|e| format!("打开缓存失败: {e}"))?;
+        rodio::Decoder::new(Box::new(std::io::BufReader::new(f)) as Box<dyn bili_audio::ReadSeek>)
+            .map_err(|e| format!("缓存解码失败: {e}"))?
     } else {
         if _cached != 0 {
             eprintln!("[lyra-bili] 缓存校验失败，清废缓存转在线流: {bvid}");
@@ -1252,22 +1254,25 @@ fn bili_load_and_play(
                 rusqlite::params![cid, tid],
             );
         }
-        // 逐候选换源：CDN 节点错位（返回视频轨/过期）时自动试 backupUrl
-        let mut reader = None;
+        // 逐候选换源 + 当场解码验证：CDN 节点错位（返回视频轨/过期）自动试 backupUrl
         let mut last_err = String::new();
+        let mut made = None;
         for u in urls.iter() {
-            match bili_audio::HttpRangeReader::new(u) {
-                Ok(r) => {
-                    reader = Some(r);
+            match bili_audio::HttpRangeReader::new(u)
+                .map_err(|e| e.to_string())
+                .and_then(|r| rodio::Decoder::new(Box::new(r) as Box<dyn bili_audio::ReadSeek>).map_err(|e| e.to_string()))
+            {
+                Ok(d) => {
+                    made = Some(d);
                     break;
                 }
                 Err(e) => last_err = e,
             }
         }
-        Box::new(reader.ok_or_else(|| format!("音频流不可用: {last_err}"))?)
+        made.ok_or_else(|| format!("音频流不可用: {last_err}"))?
     };
     let _ = bp.tx.send(bili_audio::BiliCmd::Play {
-        src,
+        dec,
         duration,
         tid,
     });

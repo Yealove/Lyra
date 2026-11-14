@@ -69,6 +69,13 @@ impl HttpRangeReader {
             return Ok(());
         }
         let start = self.pos;
+        // 首块小拉取（256KB：ftyp+moov+sidx+首 moof 足够 probe 快速返回），
+        // 顺序播放后的大块预取再上 4MB——sink 线程单次网络读的滞留时间可控
+        let want = if self.buf.is_empty() && start < 256 * 1024 {
+            want.min(256 * 1024)
+        } else {
+            want
+        };
         let end = (start + want - 1).min(self.len - 1);
         let resp = self
             .http
@@ -129,8 +136,9 @@ impl Seek for HttpRangeReader {
 // ================= 播放管线 =================
 
 pub enum BiliCmd {
-    /// 播放源（File 或 HttpRangeReader 装箱）+ 时长秒 + bili_tracks.id
-    Play { src: Box<dyn ReadSeek>, duration: f64, tid: i64 },
+    /// 携带**已构造**的 Decoder（构造含 probe 网络读，必须在命令/预取线程完成——
+    /// 音频线程只做 sink 操作，任何同步 IO 都会阻塞 Pause/切歌命令的处理）
+    Play { dec: Decoder<Box<dyn ReadSeek>>, duration: f64, tid: i64 },
     Pause,
     Resume,
     Seek(u64 /*ms*/),
@@ -269,7 +277,7 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
     let mut dec: Option<Arc<Mutex<Option<Decoder<Box<dyn ReadSeek>>>>>> = None;
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            BiliCmd::Play { src, duration, tid } => {
+            BiliCmd::Play { dec: dec_in, duration, tid } => {
                 // 重建 sink（旧曲自然废弃）
                 match Sink::try_new(&handle) {
                     Ok(s) => sink = Some(s),
@@ -279,17 +287,7 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
                         continue;
                     }
                 }
-                let d = match Decoder::new(src) {
-                    Ok(d) => Arc::new(Mutex::new(Some(d))),
-                    Err(e) => {
-                        eprintln!("[lyra-bili] 解码失败: {e}");
-                        *st.load_error.lock().unwrap() = Some(format!("解码失败: {e}"));
-                        sink = None;
-                        st.playing.store(false, Ordering::Relaxed);
-                        st.ended.store(true, Ordering::Relaxed); // 让 ticker 跳下一首
-                        continue;
-                    }
-                };
+                let d = Arc::new(Mutex::new(Some(dec_in)));
                 dec = Some(d.clone());
                 let vol = f32::from_bits(st.volume.load(Ordering::Relaxed));
                 if let Some(s) = &sink {
@@ -404,7 +402,8 @@ mod tests {
         let src: Box<dyn ReadSeek> = Box::new(std::io::BufReader::new(
             std::fs::File::open(&p).expect("打开缓存文件"),
         ));
-        let _ = bp.tx.send(BiliCmd::Play { src, duration: 241.0, tid: 1 });
+        let dec = Decoder::new(src).expect("构造 Decoder");
+        let _ = bp.tx.send(BiliCmd::Play { dec, duration: 241.0, tid: 1 });
         std::thread::sleep(std::time::Duration::from_millis(2500));
         let fed = SAMPLES_FED.load(Ordering::Relaxed);
         println!("samples_fed = {fed}");

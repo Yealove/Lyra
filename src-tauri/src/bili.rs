@@ -54,13 +54,14 @@ fn guest_cookie() -> Result<String, String> {
 }
 
 /// 带 Referer 的 blocking client（音频流下载/流播共用）
+/// 读超时 10s：慢 CDN 快速失败换源，避免音频链路长时间悬挂
 pub fn cdn_client() -> Result<reqwest::blocking::Client, String> {
     let mut h = reqwest::header::HeaderMap::new();
     h.insert(reqwest::header::REFERER, REFERER.parse().unwrap());
     reqwest::blocking::Client::builder()
         .user_agent(UA)
         .default_headers(h)
-        .timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| format!("构建 HTTP 客户端失败: {e}"))
 }
