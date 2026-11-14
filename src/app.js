@@ -3,7 +3,7 @@ const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 /* ================= 状态 ================= */
-const L = { albums: [], tracks: [], playlists: [] };
+const L = { albums: [], tracks: [], playlists: [], biliPlaylists: [] };
 let SMART_TRACKS = [];
 const state = {
   hist: [],
@@ -20,6 +20,10 @@ const state = {
   queue: [],           // [{id,title,artist,album,cover,duration}]（队列面板用）
   queueIndex: -1,
   lyric: null,         // {source,synced,lines}
+  // 在线歌单（B站）：独立播放管线，与本地互斥出声
+  src: 'local',        // 'local' | 'bili'（当前活动音源，播放条事件按此分发）
+  biliNow: null,       // {tid,title,cover,upper}（播放条展示）
+  biliPid: null,       // bili-state 对应的歌单上下文（重绘行高亮用）
 };
 const trackById = id => L.tracks.find(t => t.id === id);
 // 本地歌手图路径（"local:" 前缀）转 asset 协议
@@ -40,10 +44,11 @@ function cover(coverPath, title, size, radius) {
 /* ================= 数据刷新 ================= */
 async function refresh() {
   rebuildArtistSet();
-  const [albums, tracks, pls] = await Promise.all([
+  const [albums, tracks, pls, bpls] = await Promise.all([
     invoke('albums', { t2s: t2sEnabled() }), invoke('all_tracks', { t2s: t2sEnabled() }), invoke('list_playlists'),
+    invoke('bili_list_playlists').catch(() => []),
   ]);
-  L.albums = albums; L.tracks = tracks; L.playlists = pls;
+  L.albums = albums; L.tracks = tracks; L.playlists = pls; L.biliPlaylists = bpls;
   render();
 }
 
@@ -62,6 +67,17 @@ function renderSide() {
       <span class="pl-acts">
         <button title="重命名" onclick="event.stopPropagation();uiRename(${p.id})">✎</button>
         <button title="删除" onclick="event.stopPropagation();uiDelete(${p.id})">🗑</button></span></div>`).join('');
+  // 在线歌单（B站）：独立分组，与本地歌单并排展示
+  const biliEl = document.getElementById('biliPlList');
+  if (biliEl) {
+    biliEl.innerHTML = L.biliPlaylists.map(p => `
+      <div class="nav-item pl-item ${state.view === 'online' && state.biliPid === p.id ? 'on' : ''}" onclick="go('online',${p.id})">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z" fill="currentColor" stroke="none"/></svg>
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}${p.subscribed ? ' <span style="font-size:9px;opacity:.7" title="已订阅，自动追更">●</span>' : ''}</span><span class="cnt">${p.count}</span>
+        <span class="pl-acts">
+          <button title="重命名" onclick="event.stopPropagation();uiBiliRename(${p.id})">✎</button>
+          <button title="删除" onclick="event.stopPropagation();uiBiliDelete(${p.id})">🗑</button></span></div>`).join('') || '<div class="muted" style="padding:2px 10px 6px;font-size:11px">暂无，点下方添加</div>';
+  }
   const totalSec = L.tracks.reduce((n, t) => n + t.duration, 0);
 }
 function renderCrumb() {
@@ -71,12 +87,13 @@ function renderCrumb() {
   if (state.view === 'album') { const a = L.albums.find(x => x.album_key === state.albumKey); s = `音乐库 / <b>${esc(a ? a.album : '')}</b>`; }
   if (state.view === 'artist') s = `音乐库 / 艺术家 / <b>${esc(state.artist)}</b>`;
   if (state.view === 'playlist') { const p = L.playlists.find(x => x.id === state.playlistId); s = `歌单 / <b>${esc(p ? p.name : '')}</b>`; }
+  if (state.view === 'online') { const p = L.biliPlaylists.find(x => x.id === state.biliPid); s = `在线歌单 / <b>${esc(p ? p.name : '')}</b>`; }
   crumb.innerHTML = s;
 }
 function go(v, id) {
   if (typeof v === 'string' && v !== state.view || (v === state.view && id !== undefined)) {
     // 历史栈（goBack 用）
-    state.hist.push({ view: state.view, albumKey: state.albumKey, artist: state.artist, playlistId: state.playlistId, smartKind: state.smartKind });
+    state.hist.push({ view: state.view, albumKey: state.albumKey, artist: state.artist, playlistId: state.playlistId, smartKind: state.smartKind, biliPid: state.biliPid });
     if (state.hist.length > 30) state.hist.shift();
   }
   state.view = v;
@@ -84,11 +101,13 @@ function go(v, id) {
   if (v === 'artist') state.artist = decodeURIComponent(id);
   if (v === 'playlist') state.playlistId = id;
   if (v === 'smart') state.smartKind = id;
+  if (v === 'online') state.biliPid = id;
   render();
   if (v === 'playlist') loadPlaylistView();
   if (v === 'enrich') loadEnrich();
   if (v === 'stats') loadStats();
   if (v === 'smart') loadSmart();
+  if (v === 'online') loadOnlineView();
 }
 function goBack() {
   const prev = state.hist && state.hist.pop();
@@ -157,7 +176,7 @@ function render() {
   ['favorites', 'recent', 'top'].forEach(k =>
     document.getElementById('nav-' + k).classList.toggle('on', state.view === 'smart' && state.smartKind === k));
   renderSide(); renderCrumb();
-  const map = { albums: vAlbums, album: vAlbum, artists: vArtists, artist: vArtist, tracks: vTracks, folders: vFolders, stats: vStats, dups: vDups, playlist: vPlaylist, lyricsfetch: vLyricsFetch, enrich: vEnrich, smart: vSmart, settings: vSettings };
+  const map = { albums: vAlbums, album: vAlbum, artists: vArtists, artist: vArtist, tracks: vTracks, folders: vFolders, stats: vStats, dups: vDups, playlist: vPlaylist, lyricsfetch: vLyricsFetch, enrich: vEnrich, smart: vSmart, settings: vSettings, online: vOnline };
   // 设置页单页模式：记下内容区滚动位置（render 会重建 DOM），渲染后恢复——
   // 否则改任何设置项（缓存开关等触发 render）都会跳回顶部
   const keepScroll = state.view === 'settings' ? (document.getElementById('setBody')?.scrollTop ?? null) : null;
@@ -1240,12 +1259,20 @@ applyTheme();
 
 /* ================= 歌单操作 ================= */
 function uiNewPlaylist() {
-  modal('新建歌单', `<div class="field"><label>歌单名称</label><input id="mName" placeholder="例如：深夜驾驶" onkeydown="if(event.key==='Enter')okNewPl()"></div>`,
+  modal('新建歌单', `<div class="field"><label>歌单名称</label><input id="mName" placeholder="例如：深夜驾驶" onkeydown="if(event.key==='Enter')okNewPl()"></div>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px;cursor:pointer"><input type="checkbox" id="mIsBili">作为在线歌单（B 站来源，粘贴链接添加内容）</label>`,
     `<button class="btn" onclick="closeModal();importM3U()">↧ 导入 M3U/M3U8</button><span style="flex:1"></span><button class="btn" onclick="closeModal()">取消</button><button class="btn pri" onclick="okNewPl()">创建</button>`);
   setTimeout(() => mName.focus(), 40);
 }
 async function okNewPl() {
   const n = mName.value.trim(); if (!n) return;
+  if (document.getElementById('mIsBili')?.checked) {
+    // 在线歌单：建空 bili 歌单，跳详情页引导添加内容
+    const pid = await invoke('bili_create_playlist', { name: n });
+    closeModal(); await refresh();
+    go('online', pid); toast('已创建在线歌单「' + esc(n) + '」，可添加视频或合集', 'ok');
+    return;
+  }
   await invoke('create_playlist', { name: n });
   closeModal(); await refresh();
   const p = L.playlists[L.playlists.length - 1];
@@ -2239,8 +2266,231 @@ async function testProv(id, btn) {
   btn.disabled = false; btn.textContent = old;
 }
 
+/* ================= 在线歌单（B站） ================= */
+/// 数据独立于本地曲库（bili_* 表），曲目不进专辑/歌手/曲目视图——结构性隔离。
+/// 播放走 BiliPlayer 独立音频管线（rust 侧与本地互斥出声，前端按 state.src 分发）。
+let BILI_DETAIL = null; // { playlist, tracks, hiddenCount }（详情页缓存，biliNow 查标题用）
+
+function vOnline() {
+  const p = L.biliPlaylists.find(x => x.id === state.biliPid);
+  if (!p) return '<div class="empty">歌单不存在</div>';
+  const isSeason = p.seasonId != null;
+  return `<div class="detail-head">
+   <div class="cv-wrap"><div class="collage" id="biliCollage"><div class="empty" style="padding:40px 10px;font-size:12px">加载中…</div></div></div>
+   <div style="flex:1;min-width:0;padding-bottom:4px">
+    <div class="kicker">在线歌单 · B站${isSeason ? ' · 合集' : ''}</div><h1>${esc(p.name)}</h1>
+    <div class="meta" id="biliMeta">加载中…</div>
+    <div class="acts">
+      <button class="btn pri" onclick="playBiliPl(${p.id})">▶ 播放全部</button>
+      <button class="btn" onclick="uiBiliAdd(${p.id})">＋ 添加视频/合集</button>
+      ${isSeason ? `<button class="btn" onclick="biliSyncNow(${p.id})">⟳ 立即同步</button>
+      <button class="btn" onclick="biliToggleSub(${p.id},${p.subscribed ? 'false' : 'true'})">${p.subscribed ? '取消订阅' : '订阅追更'}</button>` : ''}
+    </div></div></div>
+  <div class="bili-tips">在线歌单曲目不进入专辑、艺术家、曲目库，与本地上传的音乐完全隔离。来源音质上限 192kbps AAC（B 站未登录档位）。</div>
+  <div class="tlist" id="biliTracks"><div class="empty">加载中…</div></div>
+  <div id="biliHiddenBox" style="display:none"></div>`;
+}
+
+async function loadOnlineView() {
+  const p = L.biliPlaylists.find(x => x.id === state.biliPid);
+  if (!p || state.view !== 'online') return;
+  try { BILI_DETAIL = await invoke('bili_playlist_detail', { pid: state.biliPid }); }
+  catch (e) { toast(String(e), 'err'); return; }
+  if (state.view !== 'online') return;
+  const { playlist: pl, tracks, hiddenCount } = BILI_DETAIL;
+  // 封面：合集/视频封面直连（referrerpolicy 规避 B 站图床防盗链），无封面用色块
+  const col = document.getElementById('biliCollage');
+  if (col) col.innerHTML = pl.cover
+    ? `<div class="cell" style="grid-column:1/3;grid-row:1/3"><img src="${pl.cover}" referrerpolicy="no-referrer"></div>`
+    : `<div class="cell" style="grid-column:1/3;grid-row:1/3;${cstyle(pl.name)}"><span class="init" style="font-size:26px">${esc(pl.name.slice(0, 2))}</span></div>`;
+  const meta = document.getElementById('biliMeta');
+  if (meta) {
+    const sum = tracks.reduce((n, t) => n + t.duration, 0);
+    meta.textContent = `${tracks.length} 首 · 约 ${Math.round(sum / 60)} 分钟${pl.subscribed ? ' · 已订阅（自动追更）' : ''}`;
+  }
+  const el = document.getElementById('biliTracks');
+  if (!tracks.length) {
+    el.innerHTML = '<div class="empty">歌单为空<br><span class="muted">点上方「添加视频/合集」，粘贴 B 站链接</span></div>';
+  } else {
+    el.innerHTML = `<div class="tlist-h"><span>#</span><span>标题</span><span>UP 主</span><span>时长</span></div>` + tracks.map((t, i) => `
+      <div class="trk ${state.src === 'bili' && state.biliNow?.tid === t.id ? 'playing' : ''}" onclick="playBiliAt(${i})" title="点击播放（在线流）">
+        <div class="no"><span class="num">${i + 1}</span></div>
+        <div class="ti"><div class="t">${esc(t.title)}</div></div>
+        <div class="ar">${esc(t.upper || '—')}</div>
+        <div class="du"><span class="dt">${fmt(t.duration)}</span><span class="ops">
+          <button class="icobtn" title="在当前歌单隐藏（其他歌单不受影响）" onclick="event.stopPropagation();biliHide(${t.id},true)">隐藏</button>
+        </span></div></div>`).join('');
+  }
+  const hb = document.getElementById('biliHiddenBox');
+  if (hb) {
+    hb.style.display = hiddenCount ? '' : 'none';
+    if (hiddenCount) {
+      const hid = await invoke('bili_hidden_tracks', { pid: state.biliPid }).catch(() => []);
+      hb.innerHTML = `<div class="abk" id="biliHidHead" style="cursor:pointer" onclick="toggleBiliHidden()">
+        <span class="abk-tg">展开 ▾</span>已隐藏（${hiddenCount}）
+        <span class="muted" style="font-size:11px;margin-left:8px">仅当前歌单隐藏，其他歌单不受影响</span></div>
+        <div id="biliHidList" style="display:none" class="tlist">${hid.map(t => `
+          <div class="trk"><div class="no"></div>
+          <div class="ti"><div class="t">${esc(t.title)}</div></div>
+          <div class="ar">${esc(t.upper || '—')}</div>
+          <div class="du"><button class="icobtn" onclick="biliHide(${t.id},false)">恢复</button></div></div>`).join('')}</div>`;
+    }
+  }
+}
+let biliHiddenOpen = false;
+function toggleBiliHidden() {
+  biliHiddenOpen = !biliHiddenOpen;
+  const list = document.getElementById('biliHidList');
+  if (list) list.style.display = biliHiddenOpen ? '' : 'none';
+  const tg = document.querySelector('#biliHidHead .abk-tg');
+  if (tg) tg.textContent = biliHiddenOpen ? '收起 ▴' : '展开 ▾';
+}
+
+async function biliHide(tid, hidden) {
+  try {
+    await invoke('bili_hide_track', { tid, hidden });
+    loadOnlineView(); renderSide();
+  } catch (e) { toast(String(e), 'err'); }
+}
+
+async function playBiliPl(pid) {
+  try { await invoke('bili_play_tracks', { pid, start: 0 }); state.src = 'bili'; state.biliPid = pid; }
+  catch (e) { toast(String(e), 'err'); }
+}
+async function playBiliAt(idx) {
+  if (!BILI_DETAIL) return;
+  try {
+    // 单击行 = 以当前歌单为队列从该曲播放（队列在 rust 侧重建）
+    await invoke('bili_play_tracks', { pid: state.biliPid, start: idx });
+    state.src = 'bili';
+  } catch (e) { toast(String(e), 'err'); }
+}
+
+async function biliSyncNow(pid) {
+  try {
+    await invoke('bili_sync_playlist', { pid });
+    toast('同步中…', 'info');
+  } catch (e) { toast(String(e), 'err'); }
+}
+async function biliToggleSub(pid, on) {
+  try {
+    await invoke('bili_set_subscribed', { pid, on });
+    const p = L.biliPlaylists.find(x => x.id === pid);
+    if (p) p.subscribed = on;
+    toast(on ? '已订阅：合集更新后自动追更' : '已取消订阅', 'ok');
+    render(); loadOnlineView();
+  } catch (e) { toast(String(e), 'err'); }
+}
+
+async function uiBiliRename(pid) {
+  const p = L.biliPlaylists.find(x => x.id === pid);
+  if (!p) return;
+  modal('重命名在线歌单', `<div class="field"><label>歌单名称</label><input id="mBName" value="${esc(p.name)}"></div>`,
+    `<span style="flex:1"></span><button class="btn" onclick="closeModal()">取消</button><button class="btn pri" onclick="okBiliRename(${pid})">保存</button>`);
+  setTimeout(() => document.getElementById('mBName')?.focus(), 50);
+}
+async function okBiliRename(pid) {
+  const name = document.getElementById('mBName').value.trim();
+  if (!name) return;
+  try {
+    await invoke('bili_rename_playlist', { id: pid, name });
+    closeModal(); refresh();
+  } catch (e) { toast(String(e), 'err'); }
+}
+async function uiBiliDelete(pid) {
+  const p = L.biliPlaylists.find(x => x.id === pid);
+  if (!p) return;
+  modal('删除在线歌单', `<p class="desc">删除「<b>${esc(p.name)}</b>」？曲目列表将一并移除（不影响本地图库）。</p>`,
+    `<span style="flex:1"></span><button class="btn" onclick="closeModal()">取消</button><button class="btn pri" onclick="okBiliDelete(${pid})">删除</button>`);
+}
+async function okBiliDelete(pid) {
+  try {
+    await invoke('bili_remove_playlist', { id: pid });
+    closeModal();
+    if (state.biliPid === pid) go('albums');
+    refresh();
+  } catch (e) { toast(String(e), 'err'); }
+}
+
+/// 添加在线歌单：粘 URL → 识别类型 → 预览确认（合集可勾选订阅）→ 导入/加入
+/// targetPid 传入 = 歌单详情页「添加」（合并加入该歌单）
+async function uiBiliAdd(targetPid) {
+  modal('添加在线歌单（B站）', `
+    <div class="field"><label>粘贴 B 站链接</label>
+      <input id="mBiliUrl" placeholder="合集：space.bilibili.com/…/lists/…&#10;视频：www.bilibili.com/video/BV…"></div>
+    <div id="mBiliPreview"></div>`,
+    `<span style="flex:1"></span><button class="btn" onclick="closeModal()">取消</button><button class="btn pri" id="mBiliGo" onclick="biliAddGo(${targetPid ?? 'null'})">识别并添加</button>`);
+  setTimeout(() => document.getElementById('mBiliUrl')?.focus(), 50);
+}
+async function biliAddGo(targetPid) {
+  const url = document.getElementById('mBiliUrl').value.trim();
+  const box = document.getElementById('mBiliPreview');
+  const btn = document.getElementById('mBiliGo');
+  if (!url) return;
+  btn.disabled = true; btn.textContent = '识别中…';
+  let pv;
+  try { pv = await invoke('bili_parse_preview', { url }); }
+  catch (e) { btn.disabled = false; btn.textContent = '识别并添加'; box.innerHTML = `<p class="desc" style="color:var(--err,#e5484d)">${esc(String(e))}</p>`; return; }
+  if (pv.kind === 'season') {
+    // 合集：预览 + 订阅勾选；已指定歌单则合并加入
+    box.innerHTML = `
+      <div class="bili-pv">
+        ${pv.cover ? `<img src="${pv.cover}" referrerpolicy="no-referrer">` : `<div class="cover flat" style="width:64px;height:64px;${cstyle(pv.name)}"><span class="init">${esc(pv.name.slice(0, 2))}</span></div>`}
+        <div style="flex:1;min-width:0"><b>${esc(pv.name)}</b><div class="muted" style="font-size:12px;margin-top:2px">共 ${pv.total} 个视频${targetPid ? ' · 将追加到当前歌单' : ''}</div></div>
+      </div>
+      ${targetPid ? '' : `<label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px"><input type="checkbox" id="mBiliSub" checked>订阅合集（更新后自动追更）</label>`}
+      <p class="muted" style="font-size:11px;margin-top:8px">来源音质上限 192kbps AAC。</p>`;
+    btn.textContent = '导入选中合集'; btn.disabled = false;
+    btn.onclick = async () => {
+      btn.disabled = true; btn.textContent = '导入中…';
+      const sub = targetPid ? false : (document.getElementById('mBiliSub')?.checked ?? false);
+      try {
+        const pid = await invoke('bili_import_season', { url, targetPid: targetPid ?? null, subscribe: sub });
+        closeModal();
+        toast('合集导入已开始，后台拉取曲目…', 'ok');
+        if (!targetPid) go('online', pid);
+      } catch (e) { toast(String(e), 'err'); btn.disabled = false; btn.textContent = '导入选中合集'; }
+    };
+  } else {
+    // 单视频：指定歌单直接加入；否则弹选择
+    box.innerHTML = `
+      <div class="bili-pv">
+        ${pv.cover ? `<img src="${pv.cover}" referrerpolicy="no-referrer">` : ''}
+        <div style="flex:1;min-width:0"><b>${esc(pv.name)}</b><div class="muted" style="font-size:12px;margin-top:2px">视频 · ${fmt(pv.duration)}${pv.upper ? ' · UP：' + esc(pv.upper) : ''}</div></div>
+      </div>`;
+    if (targetPid) {
+      btn.textContent = '加入当前歌单'; btn.disabled = false;
+      btn.onclick = async () => {
+        try {
+          const r = await invoke('bili_add_video', { url, pid: targetPid });
+          closeModal();
+          toast(r.added ? '已加入歌单' : '已在歌单中（不重复加入）', r.added ? 'ok' : 'info');
+          refresh(); if (state.view === 'online') loadOnlineView();
+        } catch (e) { toast(String(e), 'err'); }
+      };
+    } else {
+      const opts = L.biliPlaylists.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+      box.insertAdjacentHTML('beforeend', `
+        <div class="field" style="margin-top:10px"><label>加入歌单</label>
+          <select id="mBiliPid"><option value="new">＋ 新建在线歌单</option>${opts}</select></div>`);
+      btn.textContent = '添加'; btn.disabled = false;
+      btn.onclick = async () => {
+        const v = document.getElementById('mBiliPid').value;
+        try {
+          const pid = v === 'new' ? await invoke('bili_create_playlist', { name: pv.name }) : Number(v);
+          const r = await invoke('bili_add_video', { url, pid });
+          closeModal();
+          toast(r.added ? '已加入歌单' : '已在歌单中（不重复加入）', r.added ? 'ok' : 'info');
+          refresh(); if (state.view === 'online') loadOnlineView();
+        } catch (e) { toast(String(e), 'err'); }
+      };
+    }
+  }
+}
+
 /* ================= 播放 ================= */
 async function playList(ids, start) {
+  state.src = 'local'; // 本地管线接管播放条（B 站管线由 rust 侧互斥停止）
   state.queue = ids.map(trackById).filter(Boolean); // 队列快照（前端持有，事件驱动 index）
   try { await invoke('play_tracks', { ids, start }); }
   catch (e) { toast(String(e), 'err'); }
@@ -2336,7 +2586,7 @@ function setVolVal(pct) {
   if (lab) lab.textContent = pct;
   updateVolIcon(state.volume);
   clearTimeout(volTimer);
-  volTimer = setTimeout(() => invoke('set_volume', { v: state.volume }), 80);
+  volTimer = setTimeout(() => invoke(state.src === 'bili' ? 'bili_set_volume' : 'set_volume', { v: state.volume }), 80);
 }
 function toggleMute() {
   if ((state.volume ?? 0.8) > 0.001) {
@@ -2345,7 +2595,7 @@ function toggleMute() {
   } else {
     state.volume = lastVol > 0.001 ? lastVol : 0.8;
   }
-  invoke('set_volume', { v: state.volume });
+  invoke(state.src === 'bili' ? 'bili_set_volume' : 'set_volume', { v: state.volume });
   updateVolIcon(state.volume);
   uiVolPop(); // 刷新气泡内容
 }
@@ -2353,7 +2603,18 @@ function seekClk(ev) {
   if (!state.dur) return;
   const r = ev.currentTarget.getBoundingClientRect();
   const sec = state.dur * Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+  if (state.src === 'bili') { invoke('bili_seek', { ms: Math.round(sec * 1000) }); return; }
   invoke('seek', { sec });
+}
+/// activeSource 分发：播放/暂停/上下曲/音量按当前音源路由（本地 Hi-Fi / B站独立管线）
+function togglePlayMain() { invoke(state.src === 'bili' ? 'bili_toggle_play' : 'toggle_play'); }
+function prevMain() {
+  if (state.src === 'bili') { toast('在线播放暂不支持手动切歌（自动连播）', 'info'); return; }
+  invoke('prev_track');
+}
+function nextMain() {
+  if (state.src === 'bili') { toast('在线播放暂不支持手动切歌（自动连播）', 'info'); return; }
+  invoke('next_track');
 }
 
 /* ================= 底栏 / 队列 / 歌词 ================= */
@@ -2393,14 +2654,24 @@ function updateNowRows() {
 }
 function syncBar() {
   // 队列可能被随机重建，state.queue 只在队列面板打开时同步 → 当前曲以后端推送为准
-  const t = trackById(state.curId) || state.curTrack;
+  // B 站模式：播放条展示 biliNow（在线曲目不入 L.tracks，本地查找必空）
+  const t = state.src === 'bili' ? null : (trackById(state.curId) || state.curTrack);
   // 封面/曲名只在曲目变化时重绘：500ms 重写 <img> 会不断销毁重建导致闪烁
-  const nid = t ? t.id : null;
+  const nid = state.src === 'bili' ? ('b' + (state.biliNow?.tid ?? -1)) : (t ? t.id : null);
   if (nid !== lastNpId) {
     lastNpId = nid;
-    npCover.innerHTML = t ? cover(t.cover, t.album, 56, 8) : cover(null, '好好听歌', 56, 8);
-    npTitle.textContent = t ? t.title : '—';
-    npArtist.textContent = t ? `${fmtArtists(t.artist)} · ${t.album}` : '';
+    if (state.src === 'bili' && state.biliNow) {
+      const b = state.biliNow;
+      npCover.innerHTML = b.cover
+        ? `<div class="cover" style="width:56px;height:56px;border-radius:8px"><img src="${b.cover}" loading="lazy" referrerpolicy="no-referrer"></div>`
+        : cover(null, b.title, 56, 8);
+      npTitle.innerHTML = `${esc(b.title)} <span class="badge b-online" title="B站在线歌单曲目">B站</span>`;
+      npArtist.textContent = b.upper ? `UP：${b.upper}` : '哔哩哔哩';
+    } else {
+      npCover.innerHTML = t ? cover(t.cover, t.album, 56, 8) : cover(null, '好好听歌', 56, 8);
+      npTitle.textContent = t ? t.title : '—';
+      npArtist.textContent = t ? `${fmtArtists(t.artist)} · ${t.album}` : '';
+    }
   }
   tCur.textContent = fmt(state.t); tDur.textContent = fmt(state.dur);
   const pct = state.dur ? state.t / state.dur * 100 : 0;
@@ -3011,6 +3282,48 @@ async function doRemoveRoot(path, btn) {
   });
   // 曲库数据静默刷新（has_tr 回填完成等场景；不弹 toast）
   listen('library-changed', () => { refresh(); });
+  /* ---- 在线歌单（B站）事件 ---- */
+  listen('bili-state', e => {
+    if (state.src !== 'bili') return; // 互斥：仅活动音源驱动播放条
+    const p = e.payload;
+    state.playing = p.playing;
+    state.t = p.positionMs / 1000;
+    state.dur = p.durationMs / 1000;
+    syncBar();
+  });
+  listen('bili-track-loaded', e => {
+    const { tid } = e.payload;
+    // 标题/封面从当前详情缓存取（详情页打开时），兜底用事件内标题
+    const found = BILI_DETAIL?.tracks?.find(x => x.id === tid);
+    state.biliNow = found
+      ? { tid, title: found.title, cover: found.cover, upper: found.upper }
+      : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null };
+    lastNpId = null; // 强制重绘播放条
+    if (state.view === 'online') loadOnlineView(); // 刷新行高亮
+  });
+  listen('bili-track-error', e => {
+    const { message } = e.payload;
+    if (state.src === 'bili') toast(`在线曲目跳过：${message}`, 'info');
+  });
+  listen('bili-import-progress', e => {
+    const { done, total } = e.payload;
+    if (done % 10 === 0 || done === total) toast(`导入中 ${done}/${total}`, 'info');
+  });
+  listen('bili-import-done', e => {
+    const { added, skipped, error } = e.payload;
+    if (error) toast(`合集导入失败：${error}`, 'err');
+    else toast(`合集导入完成：新增 ${added} 首${skipped ? ` · 跳过 ${skipped} 首（已在歌单）` : ''}`, 'ok');
+    refresh();
+    if (state.view === 'online') loadOnlineView();
+  });
+  listen('bili-sync-result', e => {
+    const { added, error } = e.payload;
+    if (error) toast(`同步失败：${error}`, 'err');
+    else if (added > 0) toast(`追更 ${added} 首`, 'ok');
+    else toast('已是最新', 'info');
+    refresh();
+    if (state.view === 'online') loadOnlineView();
+  });
   listen('enrich-progress', e => {
     const { done, total, title } = e.payload;
     enrichProg.textContent = total ? `匹配中 ${done}/${total}${title ? ' · ' + title : ''}（1 req/s 限流）` : '';

@@ -1,0 +1,719 @@
+//! B 站在线歌单：API 客户端 + 数据层（设计见 docs/在线歌单-B站.md）
+//! 接口链路 2026-11 实测：游客 Cookie（buvid3）+ 浏览器 UA 可过 -352 风控；
+//! 音频流 CDN 必须带 Referer: https://www.bilibili.com/；未登录最高 192kbps AAC（30280 档）。
+//! 全同步实现（reqwest::blocking）：tauri sync command 跑在专用线程可直接阻塞，
+//! 音频线程（bili_audio）共用同一套 client 构造，避免 async/sync 双轨。
+
+use rusqlite::Connection;
+use serde::Serialize;
+use std::sync::Mutex;
+use std::time::Duration;
+
+const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+const API: &str = "https://api.bilibili.com";
+const REFERER: &str = "https://www.bilibili.com/";
+/// 请求间隔（礼貌限流：146 首合集导入 ≈ 45s）
+const REQ_GAP_MS: u64 = 300;
+
+/// 游客 Cookie 进程内缓存（-352 风控时 force 刷新）
+static GUEST_COOKIE: Mutex<Option<String>> = Mutex::new(None);
+
+fn fetch_guest_cookie() -> Result<String, String> {
+    let cli = reqwest::blocking::Client::builder()
+        .user_agent(UA)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("构建 HTTP 客户端失败: {e}"))?;
+    let resp = cli
+        .get("https://www.bilibili.com/")
+        .send()
+        .map_err(|e| format!("获取游客 Cookie 失败: {e}"))?;
+    let mut parts: Vec<String> = Vec::new();
+    for c in resp.headers().get_all(reqwest::header::SET_COOKIE) {
+        let s = c.to_str().unwrap_or("");
+        if let Some(kv) = s.split(';').next() {
+            let name = kv.split('=').next().unwrap_or("").trim();
+            if name == "buvid3" || name == "b_nut" {
+                parts.push(kv.trim().to_string());
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err("B 站未下发游客 Cookie（buvid3）".into());
+    }
+    Ok(parts.join("; "))
+}
+
+fn guest_cookie() -> Result<String, String> {
+    if let Some(c) = GUEST_COOKIE.lock().unwrap().clone() {
+        return Ok(c);
+    }
+    let c = fetch_guest_cookie()?;
+    *GUEST_COOKIE.lock().unwrap() = Some(c.clone());
+    Ok(c)
+}
+
+/// 带 Referer 的 blocking client（音频流下载/流播共用）
+pub fn cdn_client() -> Result<reqwest::blocking::Client, String> {
+    let mut h = reqwest::header::HeaderMap::new();
+    h.insert(reqwest::header::REFERER, REFERER.parse().unwrap());
+    reqwest::blocking::Client::builder()
+        .user_agent(UA)
+        .default_headers(h)
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("构建 HTTP 客户端失败: {e}"))
+}
+
+pub struct BiliClient {
+    http: reqwest::blocking::Client,
+}
+
+impl BiliClient {
+    pub fn new() -> Result<Self, String> {
+        let cookie = guest_cookie()?;
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert(
+            reqwest::header::COOKIE,
+            cookie.parse().map_err(|_| "Cookie 解析失败".to_string())?,
+        );
+        h.insert(reqwest::header::REFERER, REFERER.parse().unwrap());
+        let http = reqwest::blocking::Client::builder()
+            .user_agent(UA)
+            .default_headers(h)
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| format!("构建 HTTP 客户端失败: {e}"))?;
+        Ok(Self { http })
+    }
+
+    /// 风控刷新：重领游客 Cookie 重建 client（-352 重试用）
+    fn refresh(&mut self) -> Result<(), String> {
+        *GUEST_COOKIE.lock().unwrap() = None;
+        *self = Self::new()?;
+        Ok(())
+    }
+
+    fn get_json(&mut self, url: &str) -> Result<serde_json::Value, String> {
+        for attempt in 0..2 {
+            let resp = self
+                .http
+                .get(url)
+                .send()
+                .map_err(|e| format!("B 站请求失败: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("B 站返回 HTTP {}", resp.status()));
+            }
+            let v: serde_json::Value = resp
+                .json()
+                .map_err(|e| format!("响应解析失败: {e}"))?;
+            match v["code"].as_i64().unwrap_or(-1) {
+                0 => return Ok(v["data"].clone()),
+                -352 if attempt == 0 => {
+                    self.refresh()?;
+                    continue;
+                }
+                c => {
+                    let msg = v["message"].as_str().unwrap_or("").to_string();
+                    return Err(format!("B 站接口错误 {c}{msg}", ));
+                }
+            }
+        }
+        Err("B 站风控拦截（-352），重试后仍未通过".into())
+    }
+
+    /// 合集元数据（仅第一页，预览用——避免全量分页拉取的等待）
+    pub fn season_meta_only(&mut self, mid: i64, sid: i64) -> Result<SeasonMeta, String> {
+        let url = format!(
+            "{API}/x/polymer/web-space/seasons_archives_list?season_id={sid}&mid={mid}&page_num=1&page_size=30"
+        );
+        let data = self.get_json(&url)?;
+        let m = &data["meta"];
+        Ok(SeasonMeta {
+            name: m["name"].as_str().unwrap_or("未命名合集").to_string(),
+            cover: m["cover"].as_str().map(|s| s.to_string()),
+            total: m["total"].as_i64().unwrap_or(0),
+            mid,
+            season_id: sid,
+        })
+    }
+
+    /// 合集元数据 + 全量分页拉取视频列表
+    pub fn season(&mut self, mid: i64, sid: i64) -> Result<(SeasonMeta, Vec<Archive>), String> {
+        let mut page = 1usize;
+        let mut all: Vec<Archive> = Vec::new();
+        let mut meta_out: Option<SeasonMeta> = None;
+        loop {
+            let url = format!(
+                "{API}/x/polymer/web-space/seasons_archives_list?season_id={sid}&mid={mid}&page_num={page}&page_size=30"
+            );
+            let data = self.get_json(&url)?;
+            if meta_out.is_none() {
+                let m = &data["meta"];
+                meta_out = Some(SeasonMeta {
+                    name: m["name"].as_str().unwrap_or("未命名合集").to_string(),
+                    cover: m["cover"].as_str().map(|s| s.to_string()),
+                    total: m["total"].as_i64().unwrap_or(0),
+                    mid,
+                    season_id: sid,
+                });
+            }
+            if let Some(arr) = data["archives"].as_array() {
+                for a in arr {
+                    if let Some(t) = archive_from_json(a) {
+                        all.push(t);
+                    }
+                }
+            }
+            let total = data["page"]["total"].as_i64().unwrap_or(0) as usize;
+            if all.len() >= total || page > 50 {
+                break;
+            }
+            page += 1;
+            std::thread::sleep(Duration::from_millis(REQ_GAP_MS));
+        }
+        Ok((meta_out.ok_or("合集元数据缺失")?, all))
+    }
+
+    /// 单视频信息（view API：标题/时长/封面/UP 主/cid）
+    pub fn video(&mut self, bvid: &str) -> Result<Archive, String> {
+        let data = self.get_json(&format!("{API}/x/web-interface/view?bvid={bvid}"))?;
+        let mut a = archive_from_json(&data).ok_or("视频信息解析失败")?;
+        a.cid = data["cid"].as_i64().unwrap_or(0);
+        a.upper = data["owner"]["name"].as_str().map(|s| s.to_string());
+        Ok(a)
+    }
+
+    /// 音频流解析：pagelist（cid=0 时）→ playurl(fnval=16) → 30280 > 30232 > 30216
+    /// 返回 (cid, 候选 URL 列表, 文件大小)
+    pub fn resolve_audio(&mut self, bvid: &str, cid: i64) -> Result<(i64, Vec<String>, u64), String> {
+        let cid = if cid > 0 {
+            cid
+        } else {
+            let data = self.get_json(&format!("{API}/x/player/pagelist?bvid={bvid}"))?;
+            data[0]["cid"]
+                .as_i64()
+                .ok_or("获取 cid 失败（视频可能已失效）")?
+        };
+        let data = self.get_json(&format!(
+            "{API}/x/player/playurl?bvid={bvid}&cid={cid}&fnval=16"
+        ))?;
+        let dash = &data["dash"];
+        let mut best: Option<(i64, &serde_json::Value)> = None;
+        if let Some(arr) = dash["audio"].as_array() {
+            for a in arr {
+                let id = a["id"].as_i64().unwrap_or(0);
+                if best.as_ref().map(|(b, _)| id > *b).unwrap_or(true) {
+                    best = Some((id, a));
+                }
+            }
+        }
+        let (_, a) = best.ok_or("无可用音频流（充电专属/付费/失效视频）")?;
+        let mut urls: Vec<String> = Vec::new();
+        if let Some(u) = a["baseUrl"].as_str() {
+            urls.push(u.to_string());
+        }
+        if let Some(arr) = a["backupUrl"].as_array() {
+            for u in arr.iter().filter_map(|x| x.as_str()) {
+                urls.push(u.to_string());
+            }
+        }
+        if urls.is_empty() {
+            return Err("音频流地址缺失".into());
+        }
+        let size = a["size"].as_u64().unwrap_or(0);
+        Ok((cid, urls, size))
+    }
+}
+
+fn archive_from_json(a: &serde_json::Value) -> Option<Archive> {
+    Some(Archive {
+        bvid: a["bvid"].as_str()?.to_string(),
+        title: a["title"].as_str().unwrap_or("").to_string(),
+        duration: a["duration"].as_f64().unwrap_or(0.0),
+        cover: a["pic"].as_str().map(|s| s.to_string()),
+        upper: None,
+        cid: 0,
+        pubdate: a["pubdate"].as_i64(),
+    })
+}
+
+// ================= 输入解析 =================
+
+#[derive(Debug)]
+pub enum BiliRef {
+    Season { mid: i64, season_id: i64 },
+    Video { bvid: String },
+}
+
+/// 解析用户输入：合集 URL / 视频 URL / 裸 BV 号
+pub fn parse_input(input: &str) -> Result<BiliRef, String> {
+    let s = input.trim();
+    // 合集：space.bilibili.com/{mid}/lists/{sid}?type=season
+    if let Some((before, after)) = s.split_once("/lists/") {
+        let mid: String = before
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        let sid: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if !mid.is_empty() && !sid.is_empty() {
+            return Ok(BiliRef::Season {
+                mid: mid.parse().unwrap_or(0),
+                season_id: sid.parse().unwrap_or(0),
+            });
+        }
+    }
+    // 视频：任意包含 BV 号的文本（BV + 10 位字母数字）
+    if let Some(pos) = s.find("BV") {
+        let bvid: String = s[pos..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if bvid.len() >= 12 {
+            return Ok(BiliRef::Video { bvid: bvid[..12].to_string() });
+        }
+    }
+    Err("无法识别的链接：支持 B 站合集（space.bilibili.com/…/lists/…）或视频（…/video/BV…）".into())
+}
+
+// ================= 数据层 =================
+
+#[derive(Serialize, Clone, Debug)]
+pub struct SeasonMeta {
+    pub name: String,
+    pub cover: Option<String>,
+    pub total: i64,
+    pub mid: i64,
+    pub season_id: i64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Archive {
+    pub bvid: String,
+    pub title: String,
+    pub duration: f64,
+    pub cover: Option<String>,
+    pub upper: Option<String>,
+    pub cid: i64,
+    pub pubdate: Option<i64>,
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct BiliPlaylist {
+    pub id: i64,
+    pub name: String,
+    pub cover: Option<String>,
+    pub season_id: Option<i64>,
+    pub subscribed: bool,
+    pub count: i64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct BiliTrack {
+    pub id: i64,
+    pub bvid: String,
+    pub title: String,
+    pub cover: Option<String>,
+    pub duration: f64,
+    pub upper: Option<String>,
+    pub position: i64,
+    pub cached: bool,
+}
+
+pub fn list_playlists(conn: &Connection) -> Vec<BiliPlaylist> {
+    conn.prepare(
+        "SELECT p.id, p.name, p.cover, p.season_id, p.subscribed, COUNT(t.id)
+         FROM bili_playlists p
+         LEFT JOIN bili_tracks t ON t.playlist_id=p.id AND t.hidden=0
+         GROUP BY p.id ORDER BY p.created_at",
+    )
+    .and_then(|mut s| {
+        s.query_map([], |r| {
+            Ok(BiliPlaylist {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                cover: r.get(2)?,
+                season_id: r.get(3)?,
+                subscribed: r.get::<_, i64>(4)? != 0,
+                count: r.get(5)?,
+            })
+        })
+        .map(|rows| rows.filter_map(|x| x.ok()).collect())
+    })
+    .unwrap_or_default()
+}
+
+/// 歌单详情（hidden=0 的曲目；附带 hidden_count 供折叠入口）
+pub fn playlist_detail(conn: &Connection, pid: i64) -> Option<serde_json::Value> {
+    let p = conn
+        .query_row(
+            "SELECT id, name, cover, season_id, subscribed FROM bili_playlists WHERE id=?1",
+            [pid],
+            |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "name": r.get::<_, String>(1)?,
+                    "cover": r.get::<_, Option<String>>(2)?,
+                    "seasonId": r.get::<_, Option<i64>>(3)?,
+                    "subscribed": r.get::<_, i64>(4)? != 0,
+                }))
+            },
+        )
+        .ok()?;
+    let tracks: Vec<BiliTrack> = conn
+        .prepare(
+            "SELECT id, bvid, title, cover, duration, upper, position, cached
+             FROM bili_tracks WHERE playlist_id=?1 AND hidden=0 ORDER BY position",
+        )
+        .and_then(|mut s| {
+            s.query_map([pid], |r| {
+                Ok(BiliTrack {
+                    id: r.get(0)?,
+                    bvid: r.get(1)?,
+                    title: r.get(2)?,
+                    cover: r.get(3)?,
+                    duration: r.get(4)?,
+                    upper: r.get(5)?,
+                    position: r.get(6)?,
+                    cached: r.get::<_, i64>(7)? != 0,
+                })
+            })
+            .map(|rows| rows.filter_map(|x| x.ok()).collect())
+        })
+        .unwrap_or_default();
+    let hidden_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM bili_tracks WHERE playlist_id=?1 AND hidden=1",
+            [pid],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    Some(serde_json::json!({ "playlist": p, "tracks": tracks, "hiddenCount": hidden_count }))
+}
+
+pub fn hidden_tracks(conn: &Connection, pid: i64) -> Vec<BiliTrack> {
+    conn.prepare(
+        "SELECT id, bvid, title, cover, duration, upper, position, cached
+         FROM bili_tracks WHERE playlist_id=?1 AND hidden=1 ORDER BY position",
+    )
+    .and_then(|mut s| {
+        s.query_map([pid], |r| {
+            Ok(BiliTrack {
+                id: r.get(0)?,
+                bvid: r.get(1)?,
+                title: r.get(2)?,
+                cover: r.get(3)?,
+                duration: r.get(4)?,
+                upper: r.get(5)?,
+                position: r.get(6)?,
+                cached: r.get::<_, i64>(7)? != 0,
+            })
+        })
+        .map(|rows| rows.filter_map(|x| x.ok()).collect())
+    })
+    .unwrap_or_default()
+}
+
+pub fn create_playlist(conn: &Connection, name: &str) -> Result<i64, String> {
+    conn.execute(
+        "INSERT INTO bili_playlists(name, created_at, updated_at) VALUES(?1,?2,?2)",
+        rusqlite::params![name, now()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn rename_playlist(conn: &Connection, id: i64, name: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE bili_playlists SET name=?1, updated_at=?2 WHERE id=?3",
+        rusqlite::params![name, now(), id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn remove_playlist(conn: &Connection, id: i64) -> Result<(), String> {
+    conn.execute("DELETE FROM bili_tracks WHERE playlist_id=?1", [id])
+        .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM bili_playlists WHERE id=?1", [id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn remove_track(conn: &Connection, tid: i64) -> Result<(), String> {
+    conn.execute("DELETE FROM bili_tracks WHERE id=?1", [tid])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 局部隐藏/恢复（仅当前歌单生效：行级 hidden 列，同 bvid 其他歌单不受影响）
+pub fn hide_track(conn: &Connection, tid: i64, hidden: bool) -> Result<(), String> {
+    conn.execute(
+        "UPDATE bili_tracks SET hidden=?1 WHERE id=?2",
+        rusqlite::params![hidden as i64, tid],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn set_subscribed(conn: &Connection, pid: i64, on: bool) -> Result<(), String> {
+    let n = conn
+        .execute(
+            "UPDATE bili_playlists SET subscribed=?1, updated_at=?2 WHERE id=?3 AND season_id IS NOT NULL",
+            rusqlite::params![on as i64, now(), pid],
+        )
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err("仅合集来源的在线歌单支持订阅".into());
+    }
+    Ok(())
+}
+
+/// 追加一条视频到歌单尾部（INSERT OR IGNORE：bvid 已存在则跳过）
+fn append_track(conn: &Connection, pid: i64, a: &Archive) -> Result<bool, String> {
+    let next: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(position),-1)+1 FROM bili_tracks WHERE playlist_id=?1",
+            [pid],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let n = conn
+        .execute(
+            "INSERT OR IGNORE INTO bili_tracks(bvid,cid,title,cover,duration,upper,playlist_id,position,added_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            rusqlite::params![a.bvid, a.cid, a.title, a.cover, a.duration, a.upper, pid, next, now()],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
+
+/// 导入合集：target_pid=None 新建歌单；Some 合并加入已有歌单。
+/// subscribe 置订阅位。返回 (pid, added, skipped)。进度经回调 emit。
+pub fn import_season(
+    conn: &Connection,
+    client: &mut BiliClient,
+    mid: i64,
+    sid: i64,
+    target_pid: Option<i64>,
+    subscribe: bool,
+    progress: &dyn Fn(usize, usize, &str),
+) -> Result<(i64, usize, usize), String> {
+    let (meta, archives) = client.season(mid, sid)?;
+    let pid = match target_pid {
+        Some(p) => p,
+        None => {
+            let pid = create_playlist(conn, &meta.name)?;
+            let _ = conn.execute(
+                "UPDATE bili_playlists SET cover=?1, mid=?2, season_id=?3, subscribed=?4, updated_at=?5 WHERE id=?6",
+                rusqlite::params![meta.cover, mid, sid, subscribe as i64, now(), pid],
+            );
+            pid
+        }
+    };
+    let total = archives.len();
+    let (mut added, mut skipped) = (0usize, 0usize);
+    for (i, a) in archives.iter().enumerate() {
+        progress(i + 1, total, &a.title);
+        if append_track(conn, pid, a)? {
+            added += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    // 合并导入时刷新歌单封面（若原本无封面）
+    if target_pid.is_some() {
+        let _ = conn.execute(
+            "UPDATE bili_playlists SET cover=COALESCE(cover,?1), updated_at=?2 WHERE id=?3",
+            rusqlite::params![meta.cover, now(), pid],
+        );
+    }
+    Ok((pid, added, skipped))
+}
+
+/// 添加单个视频
+pub fn add_video(conn: &Connection, client: &mut BiliClient, bvid: &str, pid: i64) -> Result<(bool, i64), String> {
+    let a = client.video(bvid)?;
+    let inserted = append_track(conn, pid, &a)?;
+    let tid = conn.query_row(
+        "SELECT id FROM bili_tracks WHERE playlist_id=?1 AND bvid=?2",
+        rusqlite::params![pid, bvid],
+        |r| r.get(0),
+    ).unwrap_or(0);
+    Ok((inserted, tid))
+}
+
+/// 订阅同步：拉合集全集 diff，新增 bvid 追加尾部；源删除的保留不动。
+/// 返回新增数。防抖由调用方控制（10 分钟内不重复）。
+pub fn sync_playlist(
+    conn: &Connection,
+    client: &mut BiliClient,
+    pid: i64,
+    progress: &dyn Fn(usize, usize),
+) -> Result<usize, String> {
+    let (mid, sid): (i64, i64) = conn
+        .query_row(
+            "SELECT mid, season_id FROM bili_playlists WHERE id=?1 AND season_id IS NOT NULL",
+            [pid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| "仅合集来源的在线歌单支持同步".to_string())?;
+    let (_, archives) = client.season(mid, sid)?;
+    let total = archives.len();
+    let mut added = 0usize;
+    for (i, a) in archives.iter().enumerate() {
+        progress(i + 1, total);
+        if append_track(conn, pid, a)? {
+            added += 1;
+        }
+    }
+    let _ = conn.execute(
+        "UPDATE bili_playlists SET last_synced_at=?1, updated_at=?1 WHERE id=?2",
+        rusqlite::params![now(), pid],
+    );
+    Ok(added)
+}
+
+// ================= 测试 =================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_season_url() {
+        match parse_input("https://space.bilibili.com/690545051/lists/321306?type=season") {
+            Ok(BiliRef::Season { mid, season_id }) => {
+                assert_eq!(mid, 690545051);
+                assert_eq!(season_id, 321306);
+            }
+            other => panic!("应解析为合集: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_video_url_and_bare_bvid() {
+        match parse_input("https://www.bilibili.com/video/BV11XLv6mEKW/?p=1") {
+            Ok(BiliRef::Video { bvid }) => assert_eq!(bvid, "BV11XLv6mEKW"),
+            other => panic!("应解析为视频: {other:?}"),
+        }
+        match parse_input("BV1sJsHzjEtt") {
+            Ok(BiliRef::Video { bvid }) => assert_eq!(bvid, "BV1sJsHzjEtt"),
+            other => panic!("裸 BV 号应解析: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_input() {
+        assert!(parse_input("https://www.youtube.com/watch?v=x").is_err());
+        assert!(parse_input("BV123").is_err()); // BV 号不足 12 位
+        assert!(parse_input("").is_err());
+    }
+
+    /// 隐藏语义：仅当前歌单生效（同 bvid 跨歌单独立）
+    #[test]
+    fn hidden_is_playlist_scoped() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(db_test_schema()).unwrap();
+        let pa = create_playlist(&conn, "A").unwrap();
+        let pb = create_playlist(&conn, "B").unwrap();
+        let a = Archive {
+            bvid: "BV11XLv6mEKW".into(),
+            title: "t".into(),
+            duration: 100.0,
+            cover: None,
+            upper: None,
+            cid: 1,
+            pubdate: None,
+        };
+        assert!(append_track(&conn, pa, &a).unwrap());
+        assert!(append_track(&conn, pb, &a).unwrap());
+        let (tida, tidb): (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT id FROM bili_tracks WHERE playlist_id=?1), (SELECT id FROM bili_tracks WHERE playlist_id=?2)",
+                [pa, pb],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        hide_track(&conn, tida, true).unwrap();
+        let d = playlist_detail(&conn, pa).unwrap();
+        assert_eq!(d["tracks"].as_array().unwrap().len(), 0, "A 歌单应不显示");
+        assert_eq!(d["hiddenCount"].as_i64().unwrap(), 1);
+        let d = playlist_detail(&conn, pb).unwrap();
+        assert_eq!(d["tracks"].as_array().unwrap().len(), 1, "B 歌单不受影响");
+        assert_eq!(hidden_tracks(&conn, pa).len(), 1);
+        hide_track(&conn, tida, false).unwrap();
+        assert_eq!(playlist_detail(&conn, pa).unwrap()["tracks"].as_array().unwrap().len(), 1);
+    }
+
+    /// 合并导入/同步去重：UNIQUE(playlist_id, bvid) + INSERT OR IGNORE；position 续尾
+    #[test]
+    fn append_track_dedup_and_position() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(db_test_schema()).unwrap();
+        let pid = create_playlist(&conn, "S").unwrap();
+        for i in 0..3 {
+            let a = Archive {
+                bvid: format!("BV11XLv6mEK{i}"),
+                title: format!("t{i}"),
+                duration: 1.0,
+                cover: None,
+                upper: None,
+                cid: 0,
+                pubdate: None,
+            };
+            assert!(append_track(&conn, pid, &a).unwrap());
+        }
+        let dup = Archive {
+            bvid: "BV11XLv6mEK1".into(),
+            title: "dup".into(),
+            duration: 1.0,
+            cover: None,
+            upper: None,
+            cid: 0,
+            pubdate: None,
+        };
+        assert!(!append_track(&conn, pid, &dup).unwrap(), "重复 bvid 应跳过");
+        let d = playlist_detail(&conn, pid).unwrap();
+        assert_eq!(d["tracks"].as_array().unwrap().len(), 3);
+        let next: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(position),-1)+1 FROM bili_tracks WHERE playlist_id=?1",
+                [pid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(next, 3, "position 应续尾");
+    }
+
+    fn db_test_schema() -> &'static str {
+        // 与 v3 迁移一致的表结构（测试独立，不依赖 open()）
+        "CREATE TABLE bili_playlists(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, cover TEXT,
+            mid INTEGER, season_id INTEGER, subscribed INTEGER NOT NULL DEFAULT 0,
+            last_synced_at INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+         CREATE TABLE bili_tracks(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, bvid TEXT NOT NULL,
+            cid INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL, cover TEXT,
+            duration REAL NOT NULL DEFAULT 0, upper TEXT,
+            playlist_id INTEGER NOT NULL REFERENCES bili_playlists(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0,
+            cached INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL,
+            UNIQUE(playlist_id, bvid));
+         CREATE INDEX idx_bili_tracks_pl ON bili_tracks(playlist_id, position);"
+    }
+}

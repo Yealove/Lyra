@@ -133,11 +133,38 @@ type Migration = (i64, &'static str, &'static str);
 /// 增量迁移登记处。v2 已被"封面策略"占用（历史孤例，收编在 run_migrations_with 内），
 /// 新迁移从 v3 起编号；建新表永远 CREATE TABLE IF NOT EXISTS（可同时进 SCHEMA，双写不冲突）
 const MIGRATIONS: &[Migration] = &[
-    // (3, "在线歌单（B站）基础表", "CREATE TABLE IF NOT EXISTS bili_playlists(...); ..."),
+    (3, "在线歌单（B站）基础表",
+     "CREATE TABLE IF NOT EXISTS bili_playlists(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        cover TEXT,
+        mid INTEGER,
+        season_id INTEGER,
+        subscribed INTEGER NOT NULL DEFAULT 0,
+        last_synced_at INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS bili_tracks(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bvid TEXT NOT NULL,
+        cid INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        cover TEXT,
+        duration REAL NOT NULL DEFAULT 0,
+        upper TEXT,
+        playlist_id INTEGER NOT NULL REFERENCES bili_playlists(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        hidden INTEGER NOT NULL DEFAULT 0,
+        cached INTEGER NOT NULL DEFAULT 0,
+        added_at INTEGER NOT NULL,
+        UNIQUE(playlist_id, bvid)
+      );
+      CREATE INDEX IF NOT EXISTS idx_bili_tracks_pl ON bili_tracks(playlist_id, position);"),
 ];
 
 /// 当前程序支持的库结构版本（有迁移条目时 = 末条版本号）
-const DB_VERSION: i64 = 2;
+const DB_VERSION: i64 = 3;
 
 fn run_migrations(conn: &Connection, db_path: Option<&PathBuf>) -> Result<(), String> {
     run_migrations_with(conn, db_path.map(|p| p as &std::path::Path), MIGRATIONS, DB_VERSION)
@@ -565,6 +592,33 @@ CREATE TABLE IF NOT EXISTS artist_cache(
   played_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_history_time ON play_history(played_at DESC);
+CREATE TABLE IF NOT EXISTS bili_playlists(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  cover TEXT,
+  mid INTEGER,
+  season_id INTEGER,
+  subscribed INTEGER NOT NULL DEFAULT 0,
+  last_synced_at INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bili_tracks(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  bvid TEXT NOT NULL,
+  cid INTEGER NOT NULL DEFAULT 0,
+  title TEXT NOT NULL,
+  cover TEXT,
+  duration REAL NOT NULL DEFAULT 0,
+  upper TEXT,
+  playlist_id INTEGER NOT NULL REFERENCES bili_playlists(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0,
+  cached INTEGER NOT NULL DEFAULT 0,
+  added_at INTEGER NOT NULL,
+  UNIQUE(playlist_id, bvid)
+);
+CREATE INDEX IF NOT EXISTS idx_bili_tracks_pl ON bili_tracks(playlist_id, position);
 "#;
 
 const TRACK_COLS: &str =

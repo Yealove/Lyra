@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod bili;
+mod bili_audio;
 mod cache;
 mod db;
 mod lyrics;
@@ -481,6 +483,10 @@ fn play_tracks(
     ids: Vec<i64>,
     start: usize,
 ) -> Result<(), String> {
+    // 播放互斥：本地开播前停掉 B 站管线（旁路调用，不改音频线程）
+    if let Some(b) = app.try_state::<bili_audio::BiliPlayer>() {
+        b.stop();
+    }
     if ids.is_empty() {
         return Err("队列为空".into());
     }
@@ -574,6 +580,12 @@ fn queue_jump(app: AppHandle, player: State<'_, Player>, index: i64) -> Result<(
 
 #[tauri::command]
 fn toggle_play(app: AppHandle, player: State<'_, Player>) {
+    // 播放互斥：本地恢复播放前停掉 B 站管线（若前端正在 B 站上下文，前端会改调 bili_toggle_play）
+    if let Some(b) = app.try_state::<bili_audio::BiliPlayer>() {
+        if b.st.cur_tid.load(std::sync::atomic::Ordering::Relaxed) >= 0 {
+            b.stop();
+        }
+    }
     // 未加载过 或 已自然播完：重新加载当前曲（或从队列头开始）
     if !player.loaded() || player.finished() {
         if player.queue.lock().unwrap().is_empty() {
@@ -1176,6 +1188,387 @@ async fn set_playlist_cover(app: AppHandle, db: State<'_, Mutex<Db>>, pid: i64, 
     };
     auto_backup(&db, &app, "playlist", &name);
     Ok(path_str.unwrap_or_default())
+}
+
+// ================= 在线歌单（B站）Commands =================
+// 设计见 docs/在线歌单-B站.md：数据独立于 tracks 表（零污染），
+// 音乐模式走 BiliPlayer 独立管线（与本地 Hi-Fi 管线互斥出声）。
+
+use bili_audio::BiliPlayer;
+
+fn bili_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+/// 构造第 idx 曲播放源并发 Play 命令（ticker 自动推进与手动播放共用）。
+/// 缓存未实现前（P1.5）一律走 resolve → HttpRangeReader 在线流
+fn bili_load_and_play(
+    app: &AppHandle,
+    db_path: &std::path::Path,
+    bp: &BiliPlayer,
+    idx: i64,
+) -> Result<(), String> {
+    let tid = bp
+        .queue
+        .lock()
+        .unwrap()
+        .get(idx as usize)
+        .copied()
+        .ok_or("播放队列越界")?;
+    let conn = rusqlite::Connection::open(db_path).map_err(|e| e.to_string())?;
+    let (bvid, mut cid, _cached, title, duration): (String, i64, i64, String, f64) = conn
+        .query_row(
+            "SELECT bvid, cid, cached, title, duration FROM bili_tracks WHERE id=?1",
+            [tid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .map_err(|e| format!("读取曲目失败: {e}"))?;
+    let mut client = bili::BiliClient::new()?;
+    let (cid_new, urls, _size) = client.resolve_audio(&bvid, cid)?;
+    if cid_new != cid {
+        cid = cid_new;
+        let _ = conn.execute(
+            "UPDATE bili_tracks SET cid=?1 WHERE id=?2",
+            rusqlite::params![cid, tid],
+        );
+    }
+    let reader = bili_audio::HttpRangeReader::new(&urls[0])?;
+    let _ = bp.tx.send(bili_audio::BiliCmd::Play {
+        src: Box::new(reader),
+        duration,
+        tid,
+    });
+    bp.cur_index.store(idx, std::sync::atomic::Ordering::Relaxed);
+    let _ = app.emit(
+        "bili-track-loaded",
+        serde_json::json!({ "tid": tid, "title": title, "index": idx }),
+    );
+    Ok(())
+}
+
+/// B 站播放 ticker：500ms 上报 bili-state；错误/播完自动推进队列（连败 3 次停止）
+fn spawn_bili_ticker(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("lyra-bili-ticker".into())
+        .spawn(move || {
+            let db_path = db::db_path(&app);
+            let mut fail_streak = 0i32;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let bp = match app.try_state::<BiliPlayer>() {
+                    Some(b) => b,
+                    None => continue,
+                };
+                let st = &bp.st;
+                let tid = st.cur_tid.load(std::sync::atomic::Ordering::Relaxed);
+                let pos = bp.position_ms();
+                let _ = app.emit(
+                    "bili-state",
+                    serde_json::json!({
+                        "playing": st.playing.load(std::sync::atomic::Ordering::Relaxed),
+                        "positionMs": pos,
+                        "durationMs": st.cur_duration_ms.load(std::sync::atomic::Ordering::Relaxed),
+                        "tid": tid,
+                        "queueIndex": bp.cur_index.load(std::sync::atomic::Ordering::Relaxed),
+                        "queueLen": bp.queue.lock().unwrap().len(),
+                    }),
+                );
+                if tid < 0 {
+                    fail_streak = 0;
+                    continue;
+                }
+                let err = st.load_error.lock().unwrap().take();
+                let ended = err.is_some() || bili_audio::check_ended(st, pos);
+                if !ended {
+                    fail_streak = 0;
+                    continue;
+                }
+                if let Some(e) = &err {
+                    let _ = app.emit(
+                        "bili-track-error",
+                        serde_json::json!({ "tid": tid, "message": e }),
+                    );
+                }
+                let next = bp.cur_index.load(std::sync::atomic::Ordering::Relaxed) + 1;
+                let q = bp.queue.lock().unwrap().clone();
+                if (next as usize) < q.len() {
+                    match bili_load_and_play(&app, &db_path, &bp, next) {
+                        Ok(()) => fail_streak = 0,
+                        Err(e) => {
+                            fail_streak += 1;
+                            let _ = app.emit(
+                                "bili-track-error",
+                                serde_json::json!({ "tid": q[next as usize], "message": e }),
+                            );
+                            if fail_streak >= 3 {
+                                bp.stop();
+                                fail_streak = 0;
+                            }
+                        }
+                    }
+                } else {
+                    bp.stop(); // 列表播完（循环模式 P2）
+                }
+            }
+        })
+        .ok();
+}
+
+#[tauri::command]
+fn bili_parse_preview(url: String) -> Result<serde_json::Value, String> {
+    let mut client = bili::BiliClient::new()?;
+    match bili::parse_input(&url)? {
+        bili::BiliRef::Season { mid, season_id } => {
+            let meta = client.season_meta_only(mid, season_id)?;
+            Ok(serde_json::json!({
+                "kind": "season", "name": meta.name, "cover": meta.cover,
+                "total": meta.total, "mid": mid, "seasonId": season_id,
+            }))
+        }
+        bili::BiliRef::Video { bvid } => {
+            let v = client.video(&bvid)?;
+            Ok(serde_json::json!({
+                "kind": "video", "bvid": bvid, "name": v.title,
+                "cover": v.cover, "duration": v.duration, "upper": v.upper,
+            }))
+        }
+    }
+}
+
+/// 导入合集：立即建歌单返回 pid，分页拉取在后台线程（进度走 bili-import-progress）
+#[tauri::command]
+fn bili_import_season(
+    app: AppHandle,
+    url: String,
+    target_pid: Option<i64>,
+    subscribe: bool,
+) -> Result<i64, String> {
+    let bili::BiliRef::Season { mid, season_id } = bili::parse_input(&url)? else {
+        return Err("不是合集链接".into());
+    };
+    let db_path = db::db_path(&app);
+    let pid = match target_pid {
+        Some(p) => p,
+        None => {
+            let conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
+            let mut client = bili::BiliClient::new()?;
+            let meta = client.season_meta_only(mid, season_id)?;
+            let pid = bili::create_playlist(&conn, &meta.name)?;
+            conn.execute(
+                "UPDATE bili_playlists SET cover=?1, mid=?2, season_id=?3, subscribed=?4, updated_at=?5 WHERE id=?6",
+                rusqlite::params![meta.cover, mid, season_id, subscribe as i64, bili_now(), pid],
+            )
+            .map_err(|e| e.to_string())?;
+            pid
+        }
+    };
+    let app2 = app.clone();
+    std::thread::Builder::new()
+        .name("lyra-bili-import".into())
+        .spawn(move || {
+            let done = |payload: serde_json::Value| {
+                let _ = app2.emit("bili-import-done", payload);
+            };
+            let conn = match rusqlite::Connection::open(&db_path) {
+                Ok(c) => c,
+                Err(e) => return done(serde_json::json!({ "pid": pid, "error": e.to_string() })),
+            };
+            let mut client = match bili::BiliClient::new() {
+                Ok(c) => c,
+                Err(e) => return done(serde_json::json!({ "pid": pid, "error": e })),
+            };
+            let app3 = app2.clone();
+            match bili::import_season(&conn, &mut client, mid, season_id, Some(pid), subscribe, &|d, t, title| {
+                let _ = app3.emit(
+                    "bili-import-progress",
+                    serde_json::json!({ "done": d, "total": t, "title": title }),
+                );
+            }) {
+                Ok((_, added, skipped)) => done(serde_json::json!({ "pid": pid, "added": added, "skipped": skipped })),
+                Err(e) => done(serde_json::json!({ "pid": pid, "error": e })),
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(pid)
+}
+
+#[tauri::command]
+fn bili_add_video(app: AppHandle, url: String, pid: i64) -> Result<serde_json::Value, String> {
+    let bili::BiliRef::Video { bvid } = bili::parse_input(&url)? else {
+        return Err("不是视频链接".into());
+    };
+    let conn = rusqlite::Connection::open(db::db_path(&app)).map_err(|e| e.to_string())?;
+    let mut client = bili::BiliClient::new()?;
+    let (added, tid) = bili::add_video(&conn, &mut client, &bvid, pid)?;
+    Ok(serde_json::json!({ "added": added, "tid": tid }))
+}
+
+#[tauri::command]
+fn bili_create_playlist(db: State<'_, Mutex<Db>>, name: String) -> Result<i64, String> {
+    let conn = &db.lock().unwrap().0;
+    bili::create_playlist(conn, &name)
+}
+
+#[tauri::command]
+fn bili_list_playlists(db: State<'_, Mutex<Db>>) -> Vec<bili::BiliPlaylist> {
+    bili::list_playlists(&db.lock().unwrap().0)
+}
+
+#[tauri::command]
+fn bili_playlist_detail(db: State<'_, Mutex<Db>>, pid: i64) -> Result<serde_json::Value, String> {
+    bili::playlist_detail(&db.lock().unwrap().0, pid).ok_or_else(|| "歌单不存在".into())
+}
+
+#[tauri::command]
+fn bili_rename_playlist(db: State<'_, Mutex<Db>>, id: i64, name: String) -> Result<(), String> {
+    bili::rename_playlist(&db.lock().unwrap().0, id, &name)
+}
+
+#[tauri::command]
+fn bili_remove_playlist(db: State<'_, Mutex<Db>>, id: i64) -> Result<(), String> {
+    bili::remove_playlist(&db.lock().unwrap().0, id)
+}
+
+#[tauri::command]
+fn bili_remove_track(db: State<'_, Mutex<Db>>, tid: i64) -> Result<(), String> {
+    bili::remove_track(&db.lock().unwrap().0, tid)
+}
+
+/// 局部隐藏/恢复：仅当前歌单生效（同 bvid 其他歌单不受影响）
+#[tauri::command]
+fn bili_hide_track(db: State<'_, Mutex<Db>>, tid: i64, hidden: bool) -> Result<(), String> {
+    bili::hide_track(&db.lock().unwrap().0, tid, hidden)
+}
+
+#[tauri::command]
+fn bili_hidden_tracks(db: State<'_, Mutex<Db>>, pid: i64) -> Vec<bili::BiliTrack> {
+    bili::hidden_tracks(&db.lock().unwrap().0, pid)
+}
+
+#[tauri::command]
+fn bili_set_subscribed(db: State<'_, Mutex<Db>>, pid: i64, on: bool) -> Result<(), String> {
+    bili::set_subscribed(&db.lock().unwrap().0, pid, on)
+}
+
+/// 手动/自动订阅同步：10 分钟防抖；后台执行，结果走 bili-sync-result
+#[tauri::command]
+fn bili_sync_playlist(app: AppHandle, pid: i64) -> Result<(), String> {
+    let db_path = db::db_path(&app);
+    let conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
+    let last: i64 = conn
+        .query_row(
+            "SELECT last_synced_at FROM bili_playlists WHERE id=?1",
+            [pid],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if bili_now() - last < 600 {
+        return Err("刚刚同步过，请稍后再试".into());
+    }
+    let app2 = app.clone();
+    std::thread::Builder::new()
+        .name("lyra-bili-sync".into())
+        .spawn(move || {
+            let conn = match rusqlite::Connection::open(&db_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = app2.emit("bili-sync-result", serde_json::json!({ "pid": pid, "error": e.to_string() }));
+                    return;
+                }
+            };
+            let mut client = match bili::BiliClient::new() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = app2.emit("bili-sync-result", serde_json::json!({ "pid": pid, "error": e }));
+                    return;
+                }
+            };
+            let app3 = app2.clone();
+            match bili::sync_playlist(&conn, &mut client, pid, &|d, t| {
+                let _ = app3.emit("bili-sync-progress", serde_json::json!({ "pid": pid, "done": d, "total": t }));
+            }) {
+                Ok(added) => {
+                    let _ = app2.emit("bili-sync-result", serde_json::json!({ "pid": pid, "added": added }));
+                }
+                Err(e) => {
+                    let _ = app2.emit("bili-sync-result", serde_json::json!({ "pid": pid, "error": e }));
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn bili_play_tracks(
+    app: AppHandle,
+    player: State<'_, Player>,
+    bp: State<'_, BiliPlayer>,
+    pid: i64,
+    start: usize,
+) -> Result<(), String> {
+    let conn = rusqlite::Connection::open(db::db_path(&app)).map_err(|e| e.to_string())?;
+    let detail = bili::playlist_detail(&conn, pid).ok_or("歌单不存在")?;
+    let ids: Vec<i64> = detail["tracks"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|t| t["id"].as_i64()).collect())
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return Err("歌单为空".into());
+    }
+    // 播放互斥：本地管线暂停（保留队列/进度）；音量跟随主播放器
+    player.pause();
+    bp.st
+        .volume
+        .store(f32::to_bits(player.volume()), std::sync::atomic::Ordering::Relaxed);
+    *bp.queue.lock().unwrap() = ids;
+    bili_load_and_play(&app, &db::db_path(&app), &bp, start as i64)
+}
+
+#[tauri::command]
+fn bili_play_one(
+    app: AppHandle,
+    player: State<'_, Player>,
+    bp: State<'_, BiliPlayer>,
+    tid: i64,
+) -> Result<(), String> {
+    player.pause();
+    bp.st
+        .volume
+        .store(f32::to_bits(player.volume()), std::sync::atomic::Ordering::Relaxed);
+    *bp.queue.lock().unwrap() = vec![tid];
+    bili_load_and_play(&app, &db::db_path(&app), &bp, 0)
+}
+
+#[tauri::command]
+fn bili_toggle_play(bp: State<'_, BiliPlayer>) {
+    if bp.st.loaded.load(std::sync::atomic::Ordering::Relaxed)
+        && !bili_audio::check_ended(&bp.st, bp.position_ms())
+    {
+        if bp.st.playing.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = bp.tx.send(bili_audio::BiliCmd::Pause);
+        } else {
+            let _ = bp.tx.send(bili_audio::BiliCmd::Resume);
+        }
+    }
+}
+
+#[tauri::command]
+fn bili_stop(bp: State<'_, BiliPlayer>) {
+    bp.stop();
+}
+
+#[tauri::command]
+fn bili_seek(bp: State<'_, BiliPlayer>, ms: u64) {
+    let _ = bp.tx.send(bili_audio::BiliCmd::Seek(ms));
+}
+
+#[tauri::command]
+fn bili_set_volume(bp: State<'_, BiliPlayer>, v: f32) {
+    let _ = bp.tx.send(bili_audio::BiliCmd::Volume(v));
 }
 
 // ================= 自动备份（操作级快照，最多保留 10 份） =================
@@ -3070,6 +3463,14 @@ fn main() {
             app.manage(Mutex::new(Db(conn)));
             let player = Player::new().expect("启动音频线程失败");
             player.set_volume(0.8);
+            // B 站音乐模式独立管线（与本地管线物理隔离；音量跟随主播放器初值）
+            let bp = bili_audio::BiliPlayer::new().expect("启动 B 站音频线程失败");
+            bp.st.volume.store(
+                f32::to_bits(player.volume()),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            app.manage(bp);
+            spawn_bili_ticker(app.handle().clone());
             // 恢复上次播放上下文（队列/曲目/音量/位置；不自动开播，点播放键从上次位置继续）
             let sess_path = db::db_path(app.handle()).with_file_name("session.json");
             if let Ok(text) = std::fs::read_to_string(&sess_path) {
@@ -3424,6 +3825,25 @@ fn main() {
             dismiss_enrich,
             test_provider,
             get_providers,
+            bili_parse_preview,
+            bili_import_season,
+            bili_add_video,
+            bili_create_playlist,
+            bili_list_playlists,
+            bili_playlist_detail,
+            bili_rename_playlist,
+            bili_remove_playlist,
+            bili_remove_track,
+            bili_hide_track,
+            bili_hidden_tracks,
+            bili_set_subscribed,
+            bili_sync_playlist,
+            bili_play_tracks,
+            bili_play_one,
+            bili_toggle_play,
+            bili_stop,
+            bili_seek,
+            bili_set_volume,
         ])
         .build(tauri::generate_context!())
         .expect("error while building lyra")

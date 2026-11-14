@@ -1,0 +1,343 @@
+//! B 站音乐模式独立音频管线（设计见 docs/在线歌单-B站.md §4.2/4.3）
+//! 与本地 Hi-Fi 管线（audio.rs）物理隔离：自建第二个 OutputStream，零修改核心。
+//! 简化链路：不做 rubato/EQ/交叉淡入（192k lossy 无 bit-perfect 意义），
+//! rodio 内置线性转换直通；Source 内同步解码（互斥保证同时仅一路出声，
+//! HttpRangeReader 4MB 大块预取使 next() 绝大多数走内存）。
+
+use rodio::{Decoder, OutputStream, Sink, Source};
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// Read + Seek 抽象（File 与 HttpRangeReader 统一装箱）
+pub trait ReadSeek: Read + Seek + Send + Sync {}
+impl<T: Read + Seek + Send + Sync> ReadSeek for T {}
+
+/// HTTP Range 流式读取器（Read + Seek 供 rodio Decoder 使用）：
+/// - 大块预取（4MB ≈ 170s@192kbps），顺序播放基本一次网络往返
+/// - Seek 即改偏移清缓冲（fMP4 的 sidx 索引使 seek 落点少且近）
+/// - 必带 Referer（B 站 CDN 403 红线）；URL 过期由上层重新 resolve 后重建
+pub struct HttpRangeReader {
+    http: reqwest::blocking::Client,
+    url: String,
+    pos: u64,
+    len: u64,
+    buf: Vec<u8>,
+    buf_start: u64,
+}
+
+impl HttpRangeReader {
+    pub fn new(url: &str) -> Result<Self, String> {
+        let http = crate::bili::cdn_client()?;
+        // Range 0-0 探长度（Content-Range: bytes 0-0/TOTAL）
+        let resp = http
+            .get(url)
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .send()
+            .map_err(|e| format!("音频流连接失败: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("音频流返回 HTTP {}（URL 可能已过期）", resp.status()));
+        }
+        let len = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.rsplit('/').next())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        if len == 0 {
+            return Err("音频流长度未知".into());
+        }
+        Ok(Self { http, url: url.to_string(), pos: 0, len, buf: Vec::new(), buf_start: 0 })
+    }
+
+    fn fetch(&mut self, want: u64) -> std::io::Result<()> {
+        if self.pos >= self.len {
+            return Ok(());
+        }
+        let start = self.pos;
+        let end = (start + want - 1).min(self.len - 1);
+        let resp = self
+            .http
+            .get(&self.url)
+            .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+            .send()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("拉流失败: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                format!("拉流 HTTP {}", resp.status()),
+            ));
+        }
+        let bytes = resp
+            .bytes()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("读流失败: {e}")))?;
+        self.buf = bytes.to_vec();
+        self.buf_start = start;
+        Ok(())
+    }
+
+}
+
+impl Read for HttpRangeReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if self.pos >= self.len {
+                return Ok(0);
+            }
+            let in_buf = self.pos >= self.buf_start
+                && self.pos < self.buf_start + self.buf.len() as u64;
+            if in_buf {
+                let off = (self.pos - self.buf_start) as usize;
+                let n = (self.buf.len() - off).min(out.len());
+                out[..n].copy_from_slice(&self.buf[off..off + n]);
+                self.pos += n as u64;
+                return Ok(n);
+            }
+            self.fetch(4 * 1024 * 1024)?;
+            if self.buf.is_empty() {
+                return Ok(0); // 意外空响应按 EOF（上层会 ended）
+            }
+        }
+    }
+}
+
+impl Seek for HttpRangeReader {
+    fn seek(&mut self, p: SeekFrom) -> std::io::Result<u64> {
+        self.pos = match p {
+            SeekFrom::Start(n) => n,
+            SeekFrom::End(n) => (self.len as i64 + n).max(0) as u64,
+            SeekFrom::Current(n) => (self.pos as i64 + n).max(0) as u64,
+        };
+        Ok(self.pos)
+    }
+}
+
+// ================= 播放管线 =================
+
+pub enum BiliCmd {
+    /// 播放源（File 或 HttpRangeReader 装箱）+ 时长秒 + bili_tracks.id
+    Play { src: Box<dyn ReadSeek>, duration: f64, tid: i64 },
+    Pause,
+    Resume,
+    Seek(u64 /*ms*/),
+    Volume(f32),
+    Stop,
+}
+
+/// 跨线程共享播放快照（全原子，天然 Send+Sync；模式同 audio.rs SharedState）
+pub struct BiliShared {
+    pub playing: AtomicBool,
+    pub pos_base_ms: AtomicU64,
+    pub last_resume: Mutex<Option<Instant>>,
+    /// sink 耗尽自然播完（音频线程检测；ticker 据此推进队列）
+    pub ended: AtomicBool,
+    pub loaded: AtomicBool,
+    pub cur_duration_ms: AtomicU64,
+    pub cur_tid: AtomicI64,
+    /// f32 bits
+    pub volume: AtomicU32,
+    /// 加载错误（resolve/解码失败；ticker 读取后清零）
+    pub load_error: Mutex<Option<String>>,
+}
+
+impl BiliShared {
+    fn new() -> Self {
+        Self {
+            playing: AtomicBool::new(false),
+            pos_base_ms: AtomicU64::new(0),
+            last_resume: Mutex::new(None),
+            ended: AtomicBool::new(false),
+            loaded: AtomicBool::new(false),
+            cur_duration_ms: AtomicU64::new(0),
+            cur_tid: AtomicI64::new(-1),
+            volume: AtomicU32::new(f32::to_bits(0.8)),
+            load_error: Mutex::new(None),
+        }
+    }
+}
+
+pub struct BiliPlayer {
+    pub tx: Sender<BiliCmd>,
+    pub st: Arc<BiliShared>,
+    /// 播放队列（bili_tracks.id）
+    pub queue: Mutex<Vec<i64>>,
+    pub cur_index: AtomicI64,
+}
+
+impl BiliPlayer {
+    pub fn new() -> Result<Self, String> {
+        let (tx, rx) = std::sync::mpsc::channel::<BiliCmd>();
+        let st = Arc::new(BiliShared::new());
+        let st2 = st.clone();
+        std::thread::Builder::new()
+            .name("lyra-bili-audio".into())
+            .spawn(move || bili_audio_thread(rx, st2))
+            .map_err(|e| format!("启动 B 站音频线程失败: {e}"))?;
+        Ok(Self {
+            tx,
+            st,
+            queue: Mutex::new(Vec::new()),
+            cur_index: AtomicI64::new(-1),
+        })
+    }
+
+    pub fn stop(&self) {
+        let _ = self.tx.send(BiliCmd::Stop);
+        self.cur_index.store(-1, Ordering::Relaxed);
+        self.st.cur_tid.store(-1, Ordering::Relaxed);
+    }
+
+    pub fn position_ms(&self) -> u64 {
+        let base = self.st.pos_base_ms.load(Ordering::Relaxed);
+        if let Some(t) = *self.st.last_resume.lock().unwrap() {
+            if self.st.playing.load(Ordering::Relaxed) {
+                return base + t.elapsed().as_millis() as u64;
+            }
+        }
+        base
+    }
+}
+
+/// 共享 Decoder 的 Source 包装（seek 需要在 Decoder 上调用 try_seek，
+/// 而 decoder 已 move 进 Sink——与 audio.rs SharedDec 同一手法）
+struct SharedDecSrc {
+    dec: Arc<Mutex<Option<Decoder<Box<dyn ReadSeek>>>>>,
+}
+
+impl Iterator for SharedDecSrc {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        let mut g = self.dec.lock().unwrap();
+        g.as_mut()?.next()
+    }
+}
+
+impl Source for SharedDecSrc {
+    fn current_frame_len(&self) -> Option<usize> {
+        self.dec.lock().unwrap().as_ref().and_then(|d| d.current_frame_len())
+    }
+    fn channels(&self) -> u16 {
+        self.dec.lock().unwrap().as_ref().map(|d| d.channels()).unwrap_or(2)
+    }
+    fn sample_rate(&self) -> u32 {
+        self.dec.lock().unwrap().as_ref().map(|d| d.sample_rate()).unwrap_or(44100)
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        self.dec.lock().unwrap().as_ref().and_then(|d| d.total_duration())
+    }
+}
+
+/// 专用音频线程：唯一持有 B 站侧 OutputStream / Sink / Decoder
+fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
+    let (_stream, handle): (OutputStream, _) = match OutputStream::try_default() {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("[lyra-bili] 打开输出设备失败: {e}");
+            while rx.recv().is_ok() {}
+            return;
+        }
+    };
+    let _ = &_stream; // 持有 stream 保活
+    let mut sink: Option<Sink> = None;
+    let mut dec: Option<Arc<Mutex<Option<Decoder<Box<dyn ReadSeek>>>>>> = None;
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            BiliCmd::Play { src, duration, tid } => {
+                // 重建 sink（旧曲自然废弃）
+                match Sink::try_new(&handle) {
+                    Ok(s) => sink = Some(s),
+                    Err(e) => {
+                        *st.load_error.lock().unwrap() = Some(format!("创建音频输出失败: {e}"));
+                        continue;
+                    }
+                }
+                let d = match Decoder::new(src) {
+                    Ok(d) => Arc::new(Mutex::new(Some(d))),
+                    Err(e) => {
+                        *st.load_error.lock().unwrap() = Some(format!("解码失败: {e}"));
+                        sink = None;
+                        st.playing.store(false, Ordering::Relaxed);
+                        st.ended.store(true, Ordering::Relaxed); // 让 ticker 跳下一首
+                        continue;
+                    }
+                };
+                dec = Some(d.clone());
+                let vol = f32::from_bits(st.volume.load(Ordering::Relaxed));
+                if let Some(s) = &sink {
+                    s.set_volume(vol);
+                    s.append(SharedDecSrc { dec: d });
+                }
+                st.pos_base_ms.store(0, Ordering::Relaxed);
+                *st.last_resume.lock().unwrap() = Some(Instant::now());
+                st.playing.store(true, Ordering::Relaxed);
+                st.ended.store(false, Ordering::Relaxed);
+                st.loaded.store(true, Ordering::Relaxed);
+                st.cur_duration_ms.store((duration * 1000.0) as u64, Ordering::Relaxed);
+                st.cur_tid.store(tid, Ordering::Relaxed);
+            }
+            BiliCmd::Pause => {
+                if let Some(s) = &sink {
+                    s.pause();
+                }
+                let base = st.pos_base_ms.load(Ordering::Relaxed);
+                if let Some(t) = st.last_resume.lock().unwrap().take() {
+                    st.pos_base_ms
+                        .store(base + t.elapsed().as_millis() as u64, Ordering::Relaxed);
+                }
+                st.playing.store(false, Ordering::Relaxed);
+            }
+            BiliCmd::Resume => {
+                if let Some(s) = &sink {
+                    s.play();
+                }
+                *st.last_resume.lock().unwrap() = Some(Instant::now());
+                st.playing.store(true, Ordering::Relaxed);
+            }
+            BiliCmd::Seek(ms) => {
+                if let Some(d) = &dec {
+                    if let Some(g) = d.lock().unwrap().as_mut() {
+                        let _ = g.try_seek(std::time::Duration::from_millis(ms));
+                    }
+                }
+                st.pos_base_ms.store(ms, Ordering::Relaxed);
+                if st.playing.load(Ordering::Relaxed) {
+                    *st.last_resume.lock().unwrap() = Some(Instant::now());
+                }
+            }
+            BiliCmd::Volume(v) => {
+                st.volume.store(f32::to_bits(v), Ordering::Relaxed);
+                if let Some(s) = &sink {
+                    s.set_volume(v);
+                }
+            }
+            BiliCmd::Stop => {
+                if let Some(s) = sink.take() {
+                    s.stop();
+                }
+                dec = None;
+                st.playing.store(false, Ordering::Relaxed);
+                st.ended.store(false, Ordering::Relaxed);
+                st.loaded.store(false, Ordering::Relaxed);
+                st.pos_base_ms.store(0, Ordering::Relaxed);
+                *st.last_resume.lock().unwrap() = None;
+                st.cur_tid.store(-1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// 音频线程辅助：检测自然播完（sink 空且已加载）——由 ticker 轮询调用侧检查，
+/// 这里提供基于 SharedState 的判定（sink.is_empty 需音频线程内观测，
+/// 简化：playing 且 loaded 且 cur_tid 有效时由 ticker 用 duration 逼近判定，
+/// 或解码耗尽时 SharedDecSrc.next() 返回 None 导致 sink 排空——
+/// 用 position >= duration 且 playing 判定 ended（500ms 粒度足够）
+pub fn check_ended(st: &BiliShared, pos_ms: u64) -> bool {
+    let dur = st.cur_duration_ms.load(Ordering::Relaxed);
+    st.playing.load(Ordering::Relaxed)
+        && st.loaded.load(Ordering::Relaxed)
+        && dur > 0
+        && pos_ms >= dur.saturating_sub(600)
+}
