@@ -2502,7 +2502,6 @@ async function openVideo(bvid, tid) {
   videoFrame.style.display = 'none';
   videoFrame.src = 'about:blank';
   mseVideo.style.display = '';
-  voTip.textContent = '正在解析视频流…';
   voQualWrap.style.display = 'none';
   voBuf.textContent = '';
   try {
