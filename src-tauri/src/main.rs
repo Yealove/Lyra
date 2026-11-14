@@ -2134,6 +2134,9 @@ async fn bili_prev(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn bili_seek(bp: State<'_, BiliPlayer>, ms: u64) {
+    eprintln!("[bili-seek] 收到命令 ms={ms} loaded={} dur={}",
+        bp.st.loaded.load(std::sync::atomic::Ordering::Relaxed),
+        bp.st.cur_duration_ms.load(std::sync::atomic::Ordering::Relaxed));
     let _ = bp.tx.send(bili_audio::BiliCmd::Seek(ms));
 }
 

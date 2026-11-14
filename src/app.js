@@ -3083,6 +3083,7 @@ function seekClk(ev) {
     }
     // 钳制到 [0, 时长]：非法时间长会让解码器内部 panic
     const ms = Math.min(Math.max(0, Math.round(sec * 1000)), Math.round(state.dur * 1000));
+    console.log('[seek] 在线 seek', { dur: state.dur, sec, ms, src: state.src });
     invoke('bili_seek', { ms });
     return;
   }

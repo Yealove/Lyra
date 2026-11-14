@@ -358,6 +358,8 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
                         }
                     }
                 }
+                eprintln!("[lyra-bili] seek 处理：目标={ms}ms dur={dur}ms 结果={}",
+                    if panicked { "panic" } else if seek_ok { "ok" } else { "err-unsupported" });
                 if panicked {
                     // 解码器状态不可信但线程活着：请求 ticker 重载当前曲并从目标位置续。
                     // 同一曲只恢复一次——否则"重载 → seek 再次 panic → 再重载"无限循环
@@ -512,6 +514,61 @@ mod tests {
             }
             Err(e) => println!("seek err: {e}"),
         }
+    }
+
+    /// 测试专用：让 HttpRangeReader 可直接作为 symphonia MediaSource
+    impl symphonia::core::io::MediaSource for HttpRangeReader {
+        fn is_seekable(&self) -> bool {
+            true
+        }
+        fn byte_len(&self) -> Option<u64> {
+            Some(self.len)
+        }
+    }
+
+    /// 决定性对照：同一音频，本地 File vs HttpRangeReader 的 symphonia seek 落点。
+    /// cargo test diag_seek_http -- --ignored --nocapture
+    /// 若 HTTP 版本 post-seek packet ts ≈ 0 而 File 版本正确 → 问题在 HttpRangeReader
+    #[test]
+    #[ignore]
+    fn diag_seek_http() {
+        use symphonia::core::formats::{SeekMode, SeekTo};
+        use symphonia::core::io::MediaSourceStream;
+        use symphonia::core::probe::Hint;
+        use symphonia::core::units::Time;
+
+        let mut client = crate::bili::BiliClient::new().unwrap();
+        let (_, urls, _) = client.resolve_audio("BV1bW411n7fY", 0).unwrap();
+        println!("url = {}", &urls[0][..80.min(urls[0].len())]);
+
+        let reader = HttpRangeReader::new(&urls[0]).expect("HttpRangeReader");
+        println!("len = {}", reader_len_probe(&urls[0]));
+        let mss = MediaSourceStream::new(Box::new(reader), Default::default());
+        let mut hint = Hint::new();
+        hint.with_extension("m4s");
+        let mut format = symphonia::default::get_probe()
+            .format(&hint, mss, &Default::default(), &Default::default())
+            .expect("probe")
+            .format;
+        let first = format.next_packet().unwrap();
+        println!("[http] first packet ts={}", first.ts);
+        let tgt = Time::new(60, 0.0);
+        match format.seek(SeekMode::Accurate, SeekTo::Time { time: tgt, track_id: None }) {
+            Ok(s) => {
+                println!("[http] seeked required_ts={} actual_ts={}", s.required_ts, s.actual_ts);
+                match format.next_packet() {
+                    Ok(p) => println!("[http] post-seek packet ts={}（期望≈2646000）", p.ts),
+                    Err(e) => println!("[http] post-seek err: {e}"),
+                }
+            }
+            Err(e) => println!("[http] seek err: {e}"),
+        }
+    }
+
+    fn reader_len_probe(url: &str) -> u64 {
+        use std::io::Seek;
+        let mut r = HttpRangeReader::new(url).unwrap();
+        r.seek(std::io::SeekFrom::Start(0)).unwrap()
     }
 
     /// 批量体检全部缓存文件：cargo test real_cache_check -- --ignored --nocapture
