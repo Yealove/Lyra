@@ -1716,6 +1716,42 @@ fn bili_restore(
     Ok(())
 }
 
+/// B 站播放队列（队列面板）：查库拼曲目信息 + 当前索引
+#[tauri::command]
+fn bili_queue_list(app: AppHandle, bp: State<'_, BiliPlayer>) -> serde_json::Value {
+    let q = bp.queue.lock().unwrap().clone();
+    let idx = bp.cur_index.load(std::sync::atomic::Ordering::Relaxed);
+    let mut tracks: Vec<serde_json::Value> = Vec::with_capacity(q.len());
+    if let Ok(conn) = rusqlite::Connection::open(db::db_path(&app)) {
+        for tid in &q {
+            let row: Option<(String, Option<String>, Option<String>, f64)> = conn
+                .query_row(
+                    "SELECT title, upper, cover, duration FROM bili_tracks WHERE id=?1",
+                    [tid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .ok();
+            if let Some((title, upper, cover, duration)) = row {
+                tracks.push(serde_json::json!({
+                    "id": tid, "title": title, "artist": upper.unwrap_or_default(),
+                    "cover": cover, "duration": duration,
+                }));
+            }
+        }
+    }
+    serde_json::json!({ "tracks": tracks, "index": idx })
+}
+
+/// 队列面板点击跳播
+#[tauri::command]
+fn bili_queue_jump(app: AppHandle, bp: State<'_, BiliPlayer>, index: i64) -> Result<(), String> {
+    let q = bp.queue.lock().unwrap().clone();
+    if index < 0 || index as usize >= q.len() {
+        return Ok(());
+    }
+    bili_load_and_play(&app, &db::db_path(&app), &bp, index)
+}
+
 /// 无条件暂停（视频模式防叠音用；与 toggle 的区别：未加载时无副作用不会误触发加载）
 #[tauri::command]
 fn bili_pause(bp: State<'_, BiliPlayer>) {
@@ -4168,6 +4204,8 @@ fn main() {
             bili_toggle_play,
             bili_pause,
             bili_resume,
+            bili_queue_list,
+            bili_queue_jump,
             bili_stop,
             bili_next,
             bili_prev,

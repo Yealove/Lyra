@@ -2602,7 +2602,10 @@ function playFromView(id) {
   const ids = ctx.map(t => t.id);
   playList(ids, Math.max(0, ids.indexOf(id)));
 }
-function clearQueue() { invoke('set_shuffle', { on: false }); toast('提示：右键曲目可从队列上下文播放（演示）', 'info'); }
+function clearQueue() {
+  if (state.src === 'bili') { invoke('bili_stop').then(() => { refresh(); renderQueueList(true); }); return; }
+  invoke('set_shuffle', { on: false }); toast('提示：右键曲目可从队列上下文播放（演示）', 'info');
+}
 async function uiShuffle() {
   // 只有两档：关 = 顺序播放队列；开 = 所有歌曲随机（全库洗牌重建队列）
   await setShuffleMode(state.shuffleMode > 0 ? 0 : 1);
@@ -2796,6 +2799,7 @@ async function renderQueueList(force = false) {
   if (!drawer.classList.contains('open')) return;
   // 专辑 tab：不拉队列，直接刷专辑列表（纯前端数据，切歌高亮跟随）
   if (drawerTab === 'album') { renderAlbumList(); return; }
+  if (state.src === 'bili') return renderBiliQueue();
   const now = Date.now();
   if (!force && now - lastQPullAt < 1200) return; // 拉取节流：500ms 心跳不必每次都问后端
   lastQPullAt = now;
@@ -2822,6 +2826,26 @@ async function renderQueueList(force = false) {
   const nowEl = qList.querySelector('.q-item.now');
   if (nowEl) qList.scrollTop = Math.max(0, nowEl.offsetTop - qList.clientHeight / 2 + nowEl.offsetHeight / 2);
 }
+/// B 站队列：查库拼信息（封面直连 + UP 主行），点击跳播；不支持单项移除
+async function renderBiliQueue() {
+  let v;
+  try { v = await invoke('bili_queue_list'); } catch { return; }
+  const q = v.tracks || [], idx = v.index ?? -1;
+  const sig = 'b:' + q.map(x => x.id).join(',') + '|' + idx;
+  if (sig === lastQSig) return;
+  lastQSig = sig;
+  qCount.textContent = q.length ? `· ${q.length} 首` : '';
+  qList.innerHTML = q.length ? q.map((t, k) => `
+    <div class="q-item ${k === idx ? 'now' : ''}" onclick="biliQueueAt(${k})">
+      ${t.cover
+        ? `<div class="cover" style="width:40px;height:40px;border-radius:6px"><img src="${t.cover}" referrerpolicy="no-referrer" loading="lazy"></div>`
+        : cover(null, t.title, 40, 6)}<div><div class="t">${esc(t.title)}${k === idx && state.playing ? ' <span class="eq" style="display:inline-flex"><i></i><i></i></span>' : ''}</div>
+      <div class="a">${esc(t.artist || '哔哩哔哩')}</div></div></div>`).join('')
+    : '<div class="empty" style="padding:40px 10px">在线队列为空<br><span class="muted">播放在线歌单生成队列</span></div>';
+  const nowEl = qList.querySelector('.q-item.now');
+  if (nowEl) qList.scrollTop = Math.max(0, nowEl.offsetTop - qList.clientHeight / 2 + nowEl.offsetHeight / 2);
+}
+async function biliQueueAt(k) { try { await invoke('bili_queue_jump', { index: k }); } catch (e) { toast(String(e), 'err'); } }
 async function playQueueAt(k) { try { await invoke('queue_jump', { index: k }); } catch (e) { toast(String(e), 'err'); } }
 async function removeQueueAt(k) { try { await invoke('queue_remove', { index: k }); renderQueueList(true); } catch (e) { toast(String(e), 'err'); } }
 function toggleWiki() {
