@@ -153,7 +153,6 @@ const MIGRATIONS: &[Migration] = &[
         cover TEXT,
         duration REAL NOT NULL DEFAULT 0,
         upper TEXT,
-        pubdate INTEGER,
         playlist_id INTEGER NOT NULL REFERENCES bili_playlists(id) ON DELETE CASCADE,
         position INTEGER NOT NULL,
         hidden INTEGER NOT NULL DEFAULT 0,
@@ -162,10 +161,15 @@ const MIGRATIONS: &[Migration] = &[
         UNIQUE(playlist_id, bvid)
       );
       CREATE INDEX IF NOT EXISTS idx_bili_tracks_pl ON bili_tracks(playlist_id, position);"),
+    // 教训：v3 曾在开发期直接改条目加 pubdate 列，对已应用 v3 的库不生效
+    // （user_version 已是 3 不会重跑）——已应用条目永不修改，一律新开版本号。
+    // v4 幂等加列：duplicate column 窄化见 run_migrations_with
+    (4, "在线歌单加发布日期列",
+     "ALTER TABLE bili_tracks ADD COLUMN pubdate INTEGER;"),
 ];
 
 /// 当前程序支持的库结构版本（有迁移条目时 = 末条版本号）
-const DB_VERSION: i64 = 3;
+const DB_VERSION: i64 = 4;
 
 fn run_migrations(conn: &Connection, db_path: Option<&PathBuf>) -> Result<(), String> {
     run_migrations_with(conn, db_path.map(|p| p as &std::path::Path), MIGRATIONS, DB_VERSION)
@@ -218,8 +222,15 @@ fn run_migrations_with(
             continue;
         }
         let tx = conn.unchecked_transaction().map_err(mig_tx_err)?;
-        tx.execute_batch(sql)
-            .map_err(|e| format!("迁移 v{ver}（{desc}）失败: {e}"))?;
+        // 幂等加列窄化：SQLite 无 ADD COLUMN IF NOT EXISTS，结构已含该列的库
+        // （如开发期直接改过表）执行 ALTER 会报 duplicate column——合法幂等场景，
+        // 忽略后版本照常推进；其余错误（语法/磁盘）仍上抛回滚
+        if let Err(e) = tx.execute_batch(sql) {
+            let msg = e.to_string();
+            if !msg.contains("duplicate column name") {
+                return Err(format!("迁移 v{ver}（{desc}）失败: {msg}"));
+            }
+        }
         tx.pragma_update(None, "user_version", *ver)
             .map_err(|e| format!("迁移 v{ver} 写版本失败: {e}"))?;
         tx.commit().map_err(|e| format!("迁移 v{ver} 提交失败: {e}"))?;
@@ -612,7 +623,6 @@ CREATE TABLE IF NOT EXISTS bili_tracks(
   cover TEXT,
   duration REAL NOT NULL DEFAULT 0,
   upper TEXT,
-  pubdate INTEGER,
   playlist_id INTEGER NOT NULL REFERENCES bili_playlists(id) ON DELETE CASCADE,
   position INTEGER NOT NULL,
   hidden INTEGER NOT NULL DEFAULT 0,
@@ -1391,6 +1401,31 @@ mod migrate_tests {
         assert!(!add_column(&conn, "tracks", "extra_test_col", "INTEGER").unwrap());
         // 不存在的表 → 真错误上抛（不再被吞）
         assert!(add_column(&conn, "no_such_table", "c", "INTEGER").is_err());
+    }
+
+    /// v3 已应用但结构无 pubdate（开发期 v3 条目曾被直接修改的历史形态）：
+    /// v4 幂等补列修复；对结构已含列的库窄化跳过不报错
+    #[test]
+    fn v3_without_pubdate_upgrades_to_v4() {
+        let p = tmp_db("v3old");
+        {
+            let conn = open(&p).unwrap();
+            conn.execute_batch(
+                "INSERT INTO bili_playlists(name,created_at,updated_at) VALUES('x',1,1);
+                 PRAGMA user_version=3;",
+            )
+            .unwrap();
+        }
+        let conn = open(&p).unwrap(); // v3 → v4
+        assert_eq!(user_version(&conn), DB_VERSION);
+        assert!(has_col(&conn, "bili_tracks", "pubdate"), "v4 应补 pubdate 列");
+        // 幂等：把版本拨回 3（模拟结构已含列的库）再升级，duplicate column 窄化通过
+        conn.execute_batch("PRAGMA user_version=3").unwrap();
+        drop(conn);
+        let conn = open(&p).unwrap();
+        assert_eq!(user_version(&conn), DB_VERSION);
+        assert!(has_col(&conn, "bili_tracks", "pubdate"));
+        let _ = std::fs::remove_file(&p);
     }
 
     /// 快照覆盖：重复迁移场景只保留最近一份快照，二次迁移不报错
