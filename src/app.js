@@ -1620,16 +1620,27 @@ const fmtMB = mb => mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB';
 const CACHE_OPTS = [512, 1024, 2048, 4096, 8192, 0];
 let BILI_CACHE_INFO = { usedMb: 0, files: 0 };
 let BILI_HIRES = { enabled: false, sessdata: '' };
+// 数据签名：render → rAF → load → render 的闭环靠"无变化不重绘"打断，
+// 否则设置页持续重建 DOM，keepScroll 不断恢复滚动位置——表现为滚动失灵
+let _biliInfoSig = '', _biliHiresSig = '';
 async function loadBiliCacheInfo() {
   try {
-    BILI_CACHE_INFO = await invoke('get_bili_cache_info');
-    if (state.view === 'settings') render();
+    const r = await invoke('get_bili_cache_info');
+    const sig = JSON.stringify(r);
+    const changed = sig !== _biliInfoSig;
+    BILI_CACHE_INFO = r;
+    _biliInfoSig = sig;
+    if (changed && state.view === 'settings') render();
   } catch { /* 静默 */ }
 }
 async function loadBiliHires() {
   try {
-    BILI_HIRES = await invoke('get_bili_hires');
-    if (state.view === 'settings') render();
+    const r = await invoke('get_bili_hires');
+    const sig = JSON.stringify(r);
+    const changed = sig !== _biliHiresSig;
+    BILI_HIRES = r;
+    _biliHiresSig = sig;
+    if (changed && state.view === 'settings') render();
   } catch { /* 静默 */ }
 }
 /// 高音质开关：关 = 清除本地 SESSDATA；开 = 展开设置区（保存后才生效）
