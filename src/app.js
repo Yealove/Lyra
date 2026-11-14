@@ -2452,13 +2452,19 @@ async function loadOnlineView() {
     if (hiddenCount) {
       const hid = await invoke('bili_hidden_tracks', { pid: state.biliPid }).catch(() => []);
       hb.innerHTML = `<div class="abk" id="biliHidHead" style="cursor:pointer" onclick="toggleBiliHidden()">
-        <span class="abk-tg">展开 ▾</span>已隐藏（${hiddenCount}）
+        <span class="abk-tg">${biliHiddenOpen ? '收起 ▴' : '展开 ▾'}</span>已隐藏（${hiddenCount}）
         <span class="muted" style="font-size:11px;margin-left:8px">仅当前歌单隐藏，其他歌单不受影响</span></div>
-        <div id="biliHidList" style="display:none" class="tlist">${hid.map(t => `
-          <div class="trk"><div class="no"></div>
+        <div id="biliHidList" style="display:${biliHiddenOpen ? '' : 'none'}" class="tlist">
+          <div class="tlist-h"><span>#</span><span></span><span>标题</span><span>UP 主</span><span>日期</span><span style="text-align:right">操作</span></div>
+          ${hid.map((t, i) => `
+          <div class="trk"><div class="no"><span class="num">${i + 1}</span></div>
+          <div class="bcover">${t.cover
+            ? `<img src="${t.cover}" referrerpolicy="no-referrer" loading="lazy">`
+            : cover(null, t.title, 36, 6)}</div>
           <div class="ti"><div class="t">${esc(t.title)}</div></div>
           <div class="ar">${esc(t.upper || '—')}</div>
-          <div class="du"><button class="icobtn" onclick="biliHide(${t.id},false)">恢复</button></div></div>`).join('')}</div>`;
+          <div class="ar" style="color:var(--tx2);font-size:12px">${t.pubdate ? fmtDate(t.pubdate) : '—'}</div>
+          <div class="du"><button class="icobtn" title="恢复显示（仅当前歌单）" onclick="biliHide(${t.id},false)">恢复</button></div></div>`).join('')}</div>`;
     }
   }
 }
