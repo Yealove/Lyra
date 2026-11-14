@@ -2519,7 +2519,6 @@ function openVideoIframe(bvid) {
   videoFrame.style.display = '';
   voQualWrap.style.display = 'none';
   voBuf.textContent = '';
-  voTip.textContent = 'B 站官方播放器（游客 360P）· Esc 关闭后音乐从暂停点继续';
   voFallbackBtn.textContent = '自建播放器 ▸';
   if (bvid) {
     videoFrame.src = `https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&danmaku=1&autoplay=1&page=1`;
@@ -2713,7 +2712,6 @@ function mseInterrupt() {
   if (videoOverlay.style.display === 'none') return;
   mseTeardown();
   MSE_GEN++;
-  voTip.textContent = '⏳ 切换中…';
   voQualWrap.style.display = 'none';
   voBuf.textContent = '';
 }
