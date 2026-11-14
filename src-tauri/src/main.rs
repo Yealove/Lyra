@@ -1204,21 +1204,23 @@ fn bili_now() -> i64 {
         .as_secs() as i64
 }
 
-/// 构造第 idx 曲播放源并发 Play 命令（ticker 自动推进与手动播放共用）。
-/// 缓存未实现前（P1.5）一律走 resolve → HttpRangeReader 在线流
-fn bili_load_and_play(
+/// 预载下一首（P3 无缝连播）：后台线程构造 Decoder 存全局，
+/// 切歌/自动推进命中即零网络切换（构造含 resolve+probe 网络读，串行需 2-5s）
+struct BiliPreloaded {
+    tid: i64,
+    dec: rodio::Decoder<Box<dyn bili_audio::ReadSeek>>,
+    duration: f64,
+    title: String,
+}
+static BILI_PRELOAD: Mutex<Option<BiliPreloaded>> = Mutex::new(None);
+
+/// 构造曲目 Decoder（缓存三重校验 → 本地文件；否则 resolve 多档换源 + 解码验证）。
+/// **所有网络 IO 都在本函数**（命令/预载/ ticker 线程调用），音频线程零 IO
+fn bili_build_decoder(
     app: &AppHandle,
     db_path: &std::path::Path,
-    bp: &BiliPlayer,
-    idx: i64,
-) -> Result<(), String> {
-    let tid = bp
-        .queue
-        .lock()
-        .unwrap()
-        .get(idx as usize)
-        .copied()
-        .ok_or("播放队列越界")?;
+    tid: i64,
+) -> Result<(rodio::Decoder<Box<dyn bili_audio::ReadSeek>>, f64, String), String> {
     let conn = rusqlite::Connection::open(db_path).map_err(|e| e.to_string())?;
     let (bvid, mut cid, _cached, title, duration): (String, i64, i64, String, f64) = conn
         .query_row(
@@ -1234,9 +1236,7 @@ fn bili_load_and_play(
         let p = bili::cache_path(app, &bvid);
         p.is_file() && bili_audio::probe_file_decodes(&p)
     };
-    // **Decoder 构造（含 probe 网络读）在本线程完成**——音频线程只做 sink 操作，
-    // 任何同步 IO 进音频线程都会阻塞 Pause/切歌命令（CDN 慢时悬挂 10s+ 的根因）
-    let dec: rodio::Decoder<Box<dyn bili_audio::ReadSeek>> = if cache_ok {
+    let dec = if cache_ok {
         let f = std::fs::File::open(bili::cache_path(app, &bvid))
             .map_err(|e| format!("打开缓存失败: {e}"))?;
         rodio::Decoder::new(Box::new(std::io::BufReader::new(f)) as Box<dyn bili_audio::ReadSeek>)
@@ -1272,6 +1272,64 @@ fn bili_load_and_play(
         }
         made.ok_or_else(|| format!("音频流不可用: {last_err}"))?
     };
+    Ok((dec, duration, title))
+}
+
+/// 后台预载队列第 idx 曲（已预载同曲目则跳过；失败静默）
+fn bili_preload(app: &AppHandle, db_path: &std::path::Path, bp: &BiliPlayer, idx: i64) {
+    let tid = match bp.queue.lock().unwrap().get(idx as usize) {
+        Some(t) => *t,
+        None => return,
+    };
+    if idx < 0 {
+        return;
+    }
+    if BILI_PRELOAD.lock().unwrap().as_ref().map(|p| p.tid) == Some(tid) {
+        return;
+    }
+    *BILI_PRELOAD.lock().unwrap() = None;
+    let app2 = app.clone();
+    let db2 = db_path.to_path_buf();
+    std::thread::Builder::new()
+        .name("lyra-bili-preload".into())
+        .spawn(move || {
+            if let Ok((dec, duration, title)) = bili_build_decoder(&app2, &db2, tid) {
+                *BILI_PRELOAD.lock().unwrap() = Some(BiliPreloaded { tid, dec, duration, title });
+            }
+        })
+        .ok();
+}
+
+/// 构造第 idx 曲播放源并发 Play 命令（ticker 自动推进与手动播放共用）。
+/// 预载命中 → 零网络即时切换；未命中 → 现场构造；播完顺手预载下一首
+fn bili_load_and_play(
+    app: &AppHandle,
+    db_path: &std::path::Path,
+    bp: &BiliPlayer,
+    idx: i64,
+) -> Result<(), String> {
+    if idx < 0 {
+        return Err("播放队列越界".into());
+    }
+    let tid = bp
+        .queue
+        .lock()
+        .unwrap()
+        .get(idx as usize)
+        .copied()
+        .ok_or("播放队列越界")?;
+    let (dec, duration, title) = {
+        // 预载命中（take 出来一次性使用——Decoder 不能复用）
+        let mut g = BILI_PRELOAD.lock().unwrap();
+        if g.as_ref().map(|p| p.tid) == Some(tid) {
+            let p = g.take().unwrap();
+            (p.dec, p.duration, p.title)
+        } else {
+            *g = None;
+            drop(g);
+            bili_build_decoder(app, db_path, tid)?
+        }
+    };
     let _ = bp.tx.send(bili_audio::BiliCmd::Play {
         dec,
         duration,
@@ -1287,6 +1345,8 @@ fn bili_load_and_play(
         "bili-track-loaded",
         serde_json::json!({ "tid": tid, "title": title, "index": idx }),
     );
+    // 链式预载下一首（手动切歌后下下首也就绪）
+    bili_preload(app, db_path, bp, idx + 1);
     Ok(())
 }
 
@@ -1387,6 +1447,14 @@ fn spawn_bili_ticker(app: AppHandle) {
                 let ended = err.is_some() || bili_audio::check_ended(st, pos);
                 if !ended {
                     fail_streak = 0;
+                    // 尾段预载：剩余 <30s 时提前构造下一首 Decoder（自动推进零间隙）
+                    let dur = st.cur_duration_ms.load(std::sync::atomic::Ordering::Relaxed);
+                    if st.playing.load(std::sync::atomic::Ordering::Relaxed)
+                        && dur > 30000
+                        && pos + 30000 >= dur
+                    {
+                        bili_preload(&app, &db_path, &bp, bp.cur_index.load(std::sync::atomic::Ordering::Relaxed) + 1);
+                    }
                     continue;
                 }
                 if let Some(e) = &err {
@@ -1908,6 +1976,8 @@ fn bili_next(app: AppHandle, bp: State<'_, BiliPlayer>) -> Result<(), String> {
     }
     let cur = bp.cur_index.load(std::sync::atomic::Ordering::Relaxed);
     let next = if cur + 1 >= q.len() as i64 { 0 } else { cur + 1 };
+    // 立即停当前曲：构造期间（预载未命中时 2-5s 网络）不再出声——消除"点了还在响"的卡感
+    let _ = bp.tx.send(bili_audio::BiliCmd::Pause);
     bili_load_and_play(&app, &db::db_path(&app), &bp, next)
 }
 
@@ -1923,6 +1993,7 @@ fn bili_prev(app: AppHandle, bp: State<'_, BiliPlayer>) -> Result<(), String> {
         let _ = bp.tx.send(bili_audio::BiliCmd::Seek(0));
         return Ok(());
     }
+    let _ = bp.tx.send(bili_audio::BiliCmd::Pause);
     bili_load_and_play(&app, &db::db_path(&app), &bp, cur - 1)
 }
 
