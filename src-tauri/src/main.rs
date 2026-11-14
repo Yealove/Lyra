@@ -1258,20 +1258,25 @@ fn bili_build_decoder(
         }
         // 逐候选换源 + 当场解码验证：CDN 节点错位（返回视频轨/过期）自动试 backupUrl
         let mut last_err = String::new();
-        let mut made = None;
+        let mut made: Option<(rodio::Decoder<Box<dyn bili_audio::ReadSeek>>, String)> = None;
         for u in urls.iter() {
             match bili_audio::HttpRangeReader::new(u)
                 .map_err(|e| e.to_string())
                 .and_then(|r| rodio::Decoder::new(Box::new(r) as Box<dyn bili_audio::ReadSeek>).map_err(|e| e.to_string()))
             {
                 Ok(d) => {
-                    made = Some(d);
+                    made = Some((d, u.clone()));
                     break;
                 }
                 Err(e) => last_err = e,
             }
         }
-        made.ok_or_else(|| format!("音频流不可用: {last_err}"))?
+        let (d, used_url) = made.ok_or_else(|| format!("音频流不可用: {last_err}"))?;
+        // 记录可用 URL：seek 重建解码器时复用（省一次 resolve 网络往返）
+        if let Ok(mut g) = USED_URL.lock() {
+            *g = Some(used_url);
+        }
+        d
     };
     Ok((dec, duration, title))
 }
@@ -1352,6 +1357,7 @@ fn bili_load_and_play(
         dec,
         duration,
         tid,
+        start_ms: 0,
     });
     bp.cur_index.store(idx, std::sync::atomic::Ordering::Relaxed);
     // 会话恢复的起始位置：加载完成后 seek 一次（播放/暂停态均可）并清零
@@ -2132,12 +2138,66 @@ async fn bili_prev(app: AppHandle) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+/// 最近一次成功构造解码器所用的流 URL（seek 重建时复用）
+static USED_URL: Mutex<Option<String>> = Mutex::new(None);
+
+/// 在线 seek：**重建解码器并定位**，而非在已消费实例上 try_seek。
+/// 原因：symphonia 层 seek 经对照测试精确（本地 File 与 HttpRangeReader
+/// 均命中目标 ts），但放在 rodio/Decoder/Sink 封装里对 B 站 fMP4 实测
+/// 不生效（返回 ok 但声音仍在原处）——新建实例 seek 是已验证可靠的路径。
 #[tauri::command]
-fn bili_seek(bp: State<'_, BiliPlayer>, ms: u64) {
-    eprintln!("[bili-seek] 收到命令 ms={ms} loaded={} dur={}",
-        bp.st.loaded.load(std::sync::atomic::Ordering::Relaxed),
-        bp.st.cur_duration_ms.load(std::sync::atomic::Ordering::Relaxed));
-    let _ = bp.tx.send(bili_audio::BiliCmd::Seek(ms));
+async fn bili_seek(app: AppHandle, ms: u64) -> Result<(), String> {
+    let (tid, dur) = {
+        let bp = app.state::<BiliPlayer>();
+        (
+            bp.st.cur_tid.load(std::sync::atomic::Ordering::Relaxed),
+            bp.st.cur_duration_ms.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    };
+    if tid < 0 {
+        return Ok(());
+    }
+    // 与音频线程一致的钳制规则（留 300ms 尾保护）
+    let ms = if dur > 0 { ms.min(dur.saturating_sub(300)) } else { ms.min(600_000) };
+    let db = db::db_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        // 优先复用当前流 URL（省 resolve 网络）；否则完整构造（含缓存命中判断）
+        let mut dec: Option<rodio::Decoder<Box<dyn bili_audio::ReadSeek>>> = None;
+        if let Some(url) = USED_URL.lock().ok().and_then(|g| g.clone()) {
+            if let Ok(r) = bili_audio::HttpRangeReader::new(&url) {
+                if let Ok(d) = rodio::Decoder::new(Box::new(r) as Box<dyn bili_audio::ReadSeek>) {
+                    dec = Some(d);
+                }
+            }
+        }
+        let (mut dec, duration, _title) = match dec {
+            Some(d) => {
+                let duration: f64 = rusqlite::Connection::open(&db)
+                    .ok()
+                    .and_then(|c| {
+                        c.query_row("SELECT duration FROM bili_tracks WHERE id=?1", [tid], |r| r.get(0))
+                            .ok()
+                    })
+                    .unwrap_or(0.0);
+                (d, duration, String::new())
+            }
+            None => bili_build_decoder(&app, &db, tid)?,
+        };
+        use rodio::Source;
+        dec.try_seek(std::time::Duration::from_millis(ms))
+            .map_err(|e| format!("seek 定位失败: {e:?}"))?;
+        let bp = app.state::<BiliPlayer>();
+        let _ = bp.tx.send(bili_audio::BiliCmd::Play {
+            dec,
+            duration,
+            tid,
+            start_ms: ms,
+        });
+        eprintln!("[bili-seek] 重建解码器定位 {ms}ms（tid={tid}）");
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

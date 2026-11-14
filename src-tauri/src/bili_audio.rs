@@ -138,7 +138,8 @@ impl Seek for HttpRangeReader {
 pub enum BiliCmd {
     /// 携带**已构造**的 Decoder（构造含 probe 网络读，必须在命令/预取线程完成——
     /// 音频线程只做 sink 操作，任何同步 IO 都会阻塞 Pause/切歌命令的处理）
-    Play { dec: Decoder<Box<dyn ReadSeek>>, duration: f64, tid: i64 },
+    /// start_ms：解码器已预先定位到的起点（seek 重建路径用；普通加载传 0）
+    Play { dec: Decoder<Box<dyn ReadSeek>>, duration: f64, tid: i64, start_ms: u64 },
     Pause,
     Resume,
     Seek(u64 /*ms*/),
@@ -197,6 +198,8 @@ pub struct BiliPlayer {
     pub pending_pos_ms: AtomicU64,
     /// 随机播放（跟随全局 shuffle 设置；顺序模式列表循环）
     pub shuffle: AtomicBool,
+    /// 当前曲的音频流 URL（seek 重建解码器时复用，省一次 resolve 网络往返）
+    pub cur_url: Mutex<Option<String>>,
 }
 
 impl BiliPlayer {
@@ -216,6 +219,7 @@ impl BiliPlayer {
             cur_pid: AtomicI64::new(-1),
             pending_pos_ms: AtomicU64::new(0),
             shuffle: AtomicBool::new(false),
+            cur_url: Mutex::new(None),
         })
     }
 
@@ -287,7 +291,7 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
     let mut dec: Option<Arc<Mutex<Option<Decoder<Box<dyn ReadSeek>>>>>> = None;
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            BiliCmd::Play { dec: dec_in, duration, tid } => {
+            BiliCmd::Play { dec: dec_in, duration, tid, start_ms } => {
                 // 重建 sink（旧曲自然废弃）
                 match Sink::try_new(&handle) {
                     Ok(s) => sink = Some(s),
@@ -304,7 +308,7 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
                     s.set_volume(vol);
                     s.append(SharedDecSrc { dec: d });
                 }
-                st.pos_base_ms.store(0, Ordering::Relaxed);
+                st.pos_base_ms.store(start_ms, Ordering::Relaxed);
                 *st.last_resume.lock().unwrap() = Some(Instant::now());
                 st.playing.store(true, Ordering::Relaxed);
                 st.ended.store(false, Ordering::Relaxed);
@@ -449,7 +453,7 @@ mod tests {
             std::fs::File::open(&p).expect("打开缓存文件"),
         ));
         let dec = Decoder::new(src).expect("构造 Decoder");
-        let _ = bp.tx.send(BiliCmd::Play { dec, duration: 241.0, tid: 1 });
+        let _ = bp.tx.send(BiliCmd::Play { dec, duration: 241.0, tid: 1, start_ms: 0 });
         std::thread::sleep(std::time::Duration::from_millis(2500));
         let fed = SAMPLES_FED.load(Ordering::Relaxed);
         println!("samples_fed = {fed}");
@@ -552,6 +556,15 @@ mod tests {
             .format;
         let first = format.next_packet().unwrap();
         println!("[http] first packet ts={}", first.ts);
+        // 模拟真实播放：先消费 5 秒左右的包（约 215 个 1024 样本包），再 seek
+        let mut consumed = 0;
+        while consumed < 215 {
+            match format.next_packet() {
+                Ok(_) => consumed += 1,
+                Err(_) => break,
+            }
+        }
+        println!("[http] 已消费 {consumed} 包后再 seek");
         let tgt = Time::new(60, 0.0);
         match format.seek(SeekMode::Accurate, SeekTo::Time { time: tgt, track_id: None }) {
             Ok(s) => {
@@ -569,6 +582,30 @@ mod tests {
         use std::io::Seek;
         let mut r = HttpRangeReader::new(url).unwrap();
         r.seek(std::io::SeekFrom::Start(0)).unwrap()
+    }
+
+    /// 重建式 seek 端到端：新 Decoder 上 seek 后 Play，样本应持续喂入且位置=目标
+    /// cargo test real_seek_rebuild -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_seek_rebuild_feeds() {
+        use rodio::Source;
+        let mut client = crate::bili::BiliClient::new().unwrap();
+        let (_, urls, _) = client.resolve_audio("BV1bW411n7fY", 0).unwrap();
+        let r = HttpRangeReader::new(&urls[0]).unwrap();
+        let mut dec: Decoder<Box<dyn ReadSeek>> =
+            Decoder::new(Box::new(r) as Box<dyn ReadSeek>).unwrap();
+        dec.try_seek(std::time::Duration::from_millis(60_000)).expect("新实例 seek");
+        println!("新实例 seek 60s 成功");
+        let bp = BiliPlayer::new().unwrap();
+        let _ = bp.tx.send(BiliCmd::Play { dec, duration: 180.0, tid: 1, start_ms: 60_000 });
+        std::thread::sleep(std::time::Duration::from_millis(2000));
+        let fed = SAMPLES_FED.load(Ordering::Relaxed);
+        let pos = bp.position_ms();
+        println!("fed={fed} pos={pos}ms playing={}", bp.st.playing.load(Ordering::Relaxed));
+        bp.stop();
+        assert!(fed > 0, "seek 后解码链未喂样本");
+        assert!(pos >= 60_000, "位置应 >= 60000，实际 {pos}");
     }
 
     /// 批量体检全部缓存文件：cargo test real_cache_check -- --ignored --nocapture
