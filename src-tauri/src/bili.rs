@@ -814,7 +814,16 @@ pub fn import_season(
 ) -> Result<(i64, usize, usize), String> {
     let (meta, archives) = client.season(mid, sid)?;
     let pid = match target_pid {
-        Some(p) => p,
+        Some(p) => {
+            // 合并导入（空歌单/详情页「＋添加」）：同样登记来源，否则之后无法订阅追更。
+            // 仅在歌单尚无合集来源时写入（尊重已绑定来源，不覆盖）
+            let _ = conn.execute(
+                "UPDATE bili_playlists SET mid=?1, season_id=?2, subscribed=?3, updated_at=?4
+                 WHERE id=?5 AND season_id IS NULL",
+                rusqlite::params![mid, sid, subscribe as i64, now(), p],
+            );
+            p
+        }
         None => {
             let name = custom_name
                 .map(|s| s.trim())

@@ -2940,13 +2940,13 @@ async function biliAddGo(targetPid) {
         <div style="flex:1;min-width:0"><b>${esc(pv.name)}</b><div class="muted" style="font-size:12px;margin-top:2px"><span class="pv-kind">合集</span>共 ${pv.total} 个视频${targetPid ? ' · 将追加到当前歌单' : ''}</div></div>
       </div>
       ${targetPid ? '' : `<div class="field" style="margin-top:10px"><label>歌单名称</label>
-        <input id="mBiliName" value="${esc(pv.name)}" placeholder="默认合集名，可修改"></div>
-      <label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px"><input type="checkbox" id="mBiliSub" checked>订阅合集（更新后自动追更）</label>`}
+        <input id="mBiliName" value="${esc(pv.name)}" placeholder="默认合集名，可修改"></div>`}
+      <label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px"><input type="checkbox" id="mBiliSub" checked>订阅更新（合集新增视频时自动追更）</label>
       <p class="muted" style="font-size:11px;margin-top:8px">来源音质上限 192kbps AAC。</p>`;
     btn.textContent = '导入选中合集'; btn.disabled = false;
     btn.onclick = async () => {
       btn.disabled = true; btn.textContent = '导入中…';
-      const sub = targetPid ? false : (document.getElementById('mBiliSub')?.checked ?? false);
+      const sub = document.getElementById('mBiliSub')?.checked ?? false;
       const name = targetPid ? null : (document.getElementById('mBiliName')?.value.trim() || null);
       try {
         const pid = await invoke('bili_import_season', { url, targetPid: targetPid ?? null, subscribe: sub, name });
