@@ -2925,7 +2925,8 @@ async function biliAddGo(targetPid) {
           const r = await invoke('bili_add_video', { url, pid });
           closeModal();
           toast(r.added ? '已加入歌单' : '已在歌单中（不重复加入）', r.added ? 'ok' : 'info');
-          refresh(); if (state.view === 'online') loadOnlineView();
+          await refresh();
+          go('online', pid); // 添加完成直接跳转目标歌单
         } catch (e) { toast(String(e), 'err'); }
       };
     }
