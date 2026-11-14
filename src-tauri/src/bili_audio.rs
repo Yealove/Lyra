@@ -31,10 +31,12 @@ pub struct HttpRangeReader {
 impl HttpRangeReader {
     pub fn new(url: &str) -> Result<Self, String> {
         let http = crate::bili::cdn_client()?;
-        // Range 0-0 探长度（Content-Range: bytes 0-0/TOTAL）
+        // Range 0-31 探长度 + 验证文件头：Content-Range 带总长；头 32 字节
+        // 检查 ftyp brand——CDN 节点错位时 30280（音频档）URL 会实际返回
+        // avc1/hev1 视频轨，提前拒绝让上层换 backupUrl
         let resp = http
             .get(url)
-            .header(reqwest::header::RANGE, "bytes=0-0")
+            .header(reqwest::header::RANGE, "bytes=0-31")
             .send()
             .map_err(|e| format!("音频流连接失败: {e}"))?;
         if !resp.status().is_success() {
@@ -47,6 +49,15 @@ impl HttpRangeReader {
             .and_then(|s| s.rsplit('/').next())
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(0);
+        let head: Vec<u8> = resp.bytes().map_err(|e| format!("读流头失败: {e}"))?.to_vec();
+        if head.len() >= 12 && &head[4..8] == b"ftyp" {
+            let brand = &head[8..12];
+            for bad in [b"avc1", b"hev1", b"hvc1", b"av01"] {
+                if brand == bad {
+                    return Err("CDN 节点内容错位（返回视频轨）".into());
+                }
+            }
+        }
         if len == 0 {
             return Err("音频流长度未知".into());
         }
@@ -348,4 +359,21 @@ pub fn check_ended(st: &BiliShared, pos_ms: u64) -> bool {
         && st.loaded.load(Ordering::Relaxed)
         && dur > 0
         && pos_ms >= dur.saturating_sub(600)
+}
+
+/// 本地缓存文件可用性验证：能解码出足够样本即视为音频轨。
+/// 防 CDN 节点内容错位——实测出现过 30280（音频档）URL 实际返回
+/// avc1 视频轨的缓存（estgcos 节点），播放表现为无声
+pub fn probe_file_decodes(p: &std::path::Path) -> bool {
+    use std::io::BufReader;
+    let Ok(f) = std::fs::File::open(p) else { return false };
+    let Ok(mut dec) = Decoder::new(BufReader::new(f)) else { return false };
+    let mut n = 0usize;
+    for _ in dec.by_ref() {
+        n += 1;
+        if n >= 1024 {
+            break; // ≈23ms，正常音频轻松超过；坏轨/视频轨解码失败或不足
+        }
+    }
+    n >= 1024
 }

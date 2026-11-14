@@ -759,6 +759,13 @@ pub fn download_track(
             let _ = std::fs::remove_file(&part);
             format!("缓存落盘失败: {e}")
         })?;
+        // 内容验证：防 CDN 节点错位（30280 URL 曾实际返回 avc1 视频轨）——
+        // 解不出音频样本的文件作废，换下一个候选 URL 重下
+        if !crate::bili_audio::probe_file_decodes(&dst) {
+            eprintln!("[lyra-bili] 缓存内容校验失败（非音频轨），换源重试: {bvid}");
+            let _ = std::fs::remove_file(&dst);
+            continue;
+        }
         let _ = conn.execute("UPDATE bili_tracks SET cached=1 WHERE id=?1", [tid]);
         return Ok(());
     }
@@ -920,6 +927,27 @@ mod tests {
         println!("[db] after sync: upper={upper:?} pubdate={pubdate:?}");
         assert!(upper.is_some(), "UP 主应被补上");
         assert!(pubdate.is_some(), "发布日期应被补上");
+    }
+
+    /// 真实网络确诊：resolve_audio 返回的到底是什么轨
+    /// cargo test real_resolve -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_resolve_returns_audio() {
+        let mut c = BiliClient::new().unwrap();
+        let (cid, urls, size) = c.resolve_audio("BV1rv411j7ad", 335503907).unwrap();
+        println!("cid={cid} n_urls={} size={size}", urls.len());
+        println!("url0={}", &urls[0][..100.min(urls[0].len())]);
+        let http = cdn_client().unwrap();
+        let resp = http
+            .get(&urls[0])
+            .header(reqwest::header::RANGE, "bytes=0-63")
+            .send()
+            .unwrap();
+        println!("status={} content-range={:?}", resp.status(), resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()));
+        let b = resp.bytes().unwrap();
+        println!("head_hex={:02x?}", &b[..32.min(b.len())]);
+        println!("head_txt={}", String::from_utf8_lossy(&b));
     }
 
     fn db_test_schema() -> &'static str {

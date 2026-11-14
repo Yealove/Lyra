@@ -1227,25 +1227,23 @@ fn bili_load_and_play(
         )
         .map_err(|e| format!("读取曲目失败: {e}"))?;
     let mut client = bili::BiliClient::new()?;
-    // 播放源：缓存命中（标记+文件双校验）→ 本地文件零网络；否则 resolve 在线流
-    let src: Box<dyn bili_audio::ReadSeek> = if _cached != 0 {
+    // 播放源：缓存命中（标记+文件+内容三重校验）→ 本地文件零网络；
+    // 缓存内容异常（CDN 节点错位曾把视频轨存成音频缓存）→ 自动清废缓存降级在线流
+    let cache_ok = _cached != 0 && {
         let p = bili::cache_path(app, &bvid);
-        if p.is_file() {
-            Box::new(std::io::BufReader::new(
-                std::fs::File::open(&p).map_err(|e| format!("打开缓存失败: {e}"))?,
-            ))
-        } else {
-            let (cid_new, urls, _size) = client.resolve_audio(&bvid, cid)?;
-            if cid_new != cid {
-                cid = cid_new;
-                let _ = conn.execute(
-                    "UPDATE bili_tracks SET cid=?1 WHERE id=?2",
-                    rusqlite::params![cid, tid],
-                );
-            }
-            Box::new(bili_audio::HttpRangeReader::new(&urls[0])?)
-        }
+        p.is_file() && bili_audio::probe_file_decodes(&p)
+    };
+    let src: Box<dyn bili_audio::ReadSeek> = if cache_ok {
+        Box::new(std::io::BufReader::new(
+            std::fs::File::open(bili::cache_path(app, &bvid))
+                .map_err(|e| format!("打开缓存失败: {e}"))?,
+        ))
     } else {
+        if _cached != 0 {
+            eprintln!("[lyra-bili] 缓存校验失败，清废缓存转在线流: {bvid}");
+            let _ = std::fs::remove_file(bili::cache_path(app, &bvid));
+            let _ = conn.execute("UPDATE bili_tracks SET cached=0 WHERE id=?1", [tid]);
+        }
         let (cid_new, urls, _size) = client.resolve_audio(&bvid, cid)?;
         if cid_new != cid {
             cid = cid_new;
@@ -1254,7 +1252,19 @@ fn bili_load_and_play(
                 rusqlite::params![cid, tid],
             );
         }
-        Box::new(bili_audio::HttpRangeReader::new(&urls[0])?)
+        // 逐候选换源：CDN 节点错位（返回视频轨/过期）时自动试 backupUrl
+        let mut reader = None;
+        let mut last_err = String::new();
+        for u in urls.iter() {
+            match bili_audio::HttpRangeReader::new(u) {
+                Ok(r) => {
+                    reader = Some(r);
+                    break;
+                }
+                Err(e) => last_err = e,
+            }
+        }
+        Box::new(reader.ok_or_else(|| format!("音频流不可用: {last_err}"))?)
     };
     let _ = bp.tx.send(bili_audio::BiliCmd::Play {
         src,
