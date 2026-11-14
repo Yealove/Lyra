@@ -2927,7 +2927,8 @@ async function biliAddGo(targetPid) {
 /* ================= 播放 ================= */
 async function playList(ids, start) {
   state.src = 'local'; // 本地管线接管播放条（B 站管线由 rust 侧互斥停止）
-  syncVideoBtn(); // 视频按钮随音源隐藏
+  state.biliNow = null; // 清在线曲显示，防播放条残留 B 站信息
+  lastNpId = null;
   state.queue = ids.map(trackById).filter(Boolean); // 队列快照（前端持有，事件驱动 index）
   try { await invoke('play_tracks', { ids, start }); }
   catch (e) { toast(String(e), 'err'); }
@@ -3133,6 +3134,12 @@ function updateNowRows() {
   }
 }
 function syncBar() {
+  // 视频按钮显隐统一在此同步（取代散落调用点，任何音源/状态变化必然一致）：
+  // 仅 B 站音源且有当前曲（biliNow 带 bvid）时显示
+  {
+    const b = document.getElementById('btnVideo');
+    if (b) b.hidden = !(state.src === 'bili' && state.biliNow?.bvid);
+  }
   // 队列可能被随机重建，state.queue 只在队列面板打开时同步 → 当前曲以后端推送为准
   // B 站模式：播放条展示 biliNow（在线曲目不入 L.tracks，本地查找必空）
   const t = state.src === 'bili' ? null : (trackById(state.curId) || state.curTrack);
@@ -3146,7 +3153,7 @@ function syncBar() {
         ? `<div class="cover" style="width:56px;height:56px;border-radius:8px;opacity:${b.loading ? .55 : 1}"><img src="${b.cover}" loading="lazy" referrerpolicy="no-referrer"></div>`
         : cover(null, b.title, 56, 8);
       npTitle.innerHTML = `${esc(b.title)}${b.loading ? ' <span class="muted" style="font-size:11px">⏳ 加载中…</span>' : ''} <span class="badge b-online" title="B站在线歌单曲目">B站</span>`;
-      npArtist.textContent = b.upper ? `UP：${b.upper}` : '哔哩哔哩';
+      npArtist.textContent = `在线歌单${b.upper ? ' · UP：' + b.upper : ''}`;
     } else {
       npCover.innerHTML = t ? cover(t.cover, t.album, 56, 8) : cover(null, '好好听歌', 56, 8);
       npTitle.textContent = t ? t.title : '—';
