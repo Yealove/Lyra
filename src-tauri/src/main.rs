@@ -2683,6 +2683,18 @@ fn bili_set_volume(bp: State<'_, BiliPlayer>, v: f32) {
     let _ = bp.tx.send(bili_audio::BiliCmd::Volume(v));
 }
 
+/// 本地管线暂停/恢复（MV 视频模式：开视频暂停本地曲，关视频直接续播——
+/// 不走 toggle_play：它带"播完重载/队列为空"等副作用，这里要确定性的原位恢复）
+#[tauri::command]
+fn music_pause(player: State<'_, Player>) {
+    player.pause();
+}
+
+#[tauri::command]
+fn music_resume(player: State<'_, Player>) {
+    player.play();
+}
+
 // ================= 本地曲 MV 绑定（B 站视频 ↔ 本地曲，设计见 docs/在线歌单-B站.md） =================
 
 /// MV 库歌单（kind=1）懒创建：搜索/预览的视频落库成曲，
@@ -5304,6 +5316,8 @@ fn main() {
             get_bili_enabled,
             set_bili_enabled,
             bili_proxy::bili_media_manifest,
+            music_pause,
+            music_resume,
             mv_search,
             mv_bind,
             mv_ensure,

@@ -2560,20 +2560,29 @@ let MSE = null; // { ms, sbs, queues, aborts, done, tid, bvid, videos, quality, 
 let MSE_OPENING_TID = null; // 正在打开视频的曲目 tid（openVideo 由按钮触发后，loaded 联动不重复装载）
 let MSE_VIDEO_VOL = null; // 视频独立音量（首次取播放器音量做初值，之后记忆视频自己的调节）
 
-async function openVideo(bvid, tid) {
+async function openVideo(bvid, tid, mv = false) {
   if (!bvid) return;
   MSE_BVID_CACHE = bvid;
   MSE_OPENING_TID = tid; // 标记"该曲的视频正在打开"，供 loaded 联动去重
   if (lyrics.classList.contains('open')) toggleLyrics();
-  videoWasPlaying = state.src === 'bili' && state.playing;
-  invoke('bili_pause').catch(() => {});
+  if (mv) {
+    // 本地曲 MV 模式：音乐上下文保持本地（播放条仍显示本地曲信息），
+    // 暂停本地播放（关视频直接续播），不切 B 站管线
+    videoWasPlaying = state.src === 'local' && state.playing;
+    if (state.playing) invoke('music_pause').catch(() => {});
+    state.playing = false;
+  } else {
+    videoWasPlaying = state.src === 'bili' && state.playing;
+    invoke('bili_pause').catch(() => {});
+  }
   lastNpId = null; syncBar(); // 立即切换到「视频播放中」标识
   // 音量显示切到视频独立音量（关闭时恢复音乐音量），气泡/图标一致
   state._musicVol = state.volume;
   if (MSE_VIDEO_VOL != null) state.volume = MSE_VIDEO_VOL;
   // 从歌单行直接点「视频」：同步把音乐上下文切到这首（建队/加载后台进行，
   // loading 事件立即刷新播放条曲目信息；视频开着时加载完自动静音）
-  if (tid && (state.src !== 'bili' || state.biliNow?.tid !== tid)) {
+  // MV 模式跳过（本地上下文不动）
+  if (!mv && tid && (state.src !== 'bili' || state.biliNow?.tid !== tid)) {
     invoke('bili_play_one', { tid }).catch(() => {});
   }
   videoOverlay.style.display = '';
@@ -2886,19 +2895,35 @@ function closeVideo() {
   mseTeardown();
   invoke('bili_video_close').catch(() => {});
   videoFrame.src = 'about:blank';
-  // 关闭视频不自动恢复音乐——保持暂停，由用户手动点播放；音量显示恢复音乐音量
+  // 音量显示恢复音乐音量
   if (state._musicVol != null) {
     state.volume = state._musicVol;
     state._musicVol = null;
     updateVolIcon(state.volume);
   }
-  lastNpId = null; syncBar(); // 恢复「在线歌单」标识
+  lastNpId = null; syncBar();
+  // 本地曲 MV 模式：关闭即直接续播本地歌曲（用户明确语义：看完 MV 回来听歌）
+  if (MV_OPEN != null) {
+    MV_OPEN = null;
+    if (state.src === 'local' && state.curId != null) {
+      invoke('music_resume').catch(() => {});
+      state.playing = true;
+      syncBar();
+    }
+  }
   videoWasPlaying = false;
 }
-/// 播放条「看视频」按钮：仅 B 站在线曲有 bvid 时显示
+/// 播放条右侧按钮：B 站曲=视频图标；本地曲已绑 MV=MV 图标。
+/// 显隐/图标统一在 syncBar（每 500ms 必然路过），此函数仅供事件即时刷新
 function syncVideoBtn() {
-  const b = document.getElementById('btnVideo');
-  if (b) b.hidden = !(state.src === 'bili' && state.biliNow?.bvid);
+  syncBar();
+}
+
+/// 右侧视频/MV 按钮点击分发：视频开着→关；B 站曲→开视频；本地曲绑了 MV→开 MV
+function videoBtnClick() {
+  if (videoOverlay.style.display !== 'none') { closeVideo(); return; }
+  if (state.src === 'bili' && state.biliNow?.bvid) { openVideo(state.biliNow.bvid, state.biliNow.tid); return; }
+  if (state.src === 'local' && state.curId != null && MV_MAP[state.curId]) mvAction(state.curId);
 }
 
 async function biliCacheTrack(tid, btn) {
@@ -3197,6 +3222,7 @@ async function biliAddGo(targetPid) {
 async function playList(ids, start) {
   state.src = 'local'; // 本地管线接管播放条（B 站管线由 rust 侧互斥停止）
   state.biliNow = null; // 清在线曲显示，防播放条残留 B 站信息
+  if (videoOverlay.style.display !== 'none') closeVideo(); // MV 视频开着先关（防本地开播叠音）
   lastNpId = null;
   state.queue = ids.map(trackById).filter(Boolean); // 队列快照（前端持有，事件驱动 index）
   try { await invoke('play_tracks', { ids, start }); }
@@ -3331,11 +3357,12 @@ function seekClk(ev) {
   const r = ev.currentTarget.getBoundingClientRect();
   const sec = state.dur * Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
   if (!Number.isFinite(sec)) return;
+  // MSE 视频开着（任意音源，含本地曲 MV 模式）：拖动直接控制视频
+  if (videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none') {
+    try { mseVideo.currentTime = sec; } catch { /* 未缓冲区间由视频自行处理 */ }
+    return;
+  }
   if (state.src === 'bili') {
-    if (videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none') {
-      try { mseVideo.currentTime = sec; } catch { /* 未缓冲区间由视频自行处理 */ }
-      return;
-    }
     // 在线音乐 seek 暂不支持：测试证明 symphonia 层定位精确，但经
     // rodio Decoder/Sink 封装后对 B 站 fMP4 不落地（返回成功声音不动），
     // 重建解码器方案仍有位置错位问题。禁用拖动保证播放稳定
@@ -3352,11 +3379,12 @@ const officialVideoActive = () => videoOverlay.style.display !== 'none'
 /// MSE 视频开着时播放条直接控制视频（音乐已被静音，控制它无意义）
 function togglePlayMain() {
   if (officialVideoActive()) return; // 官方播放器：播放/暂停由 B 站页面自身控制
+  // MSE 视频开着（任意音源，含本地曲 MV 模式）：播放/暂停控制视频
+  if (videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none') {
+    if (mseVideo.paused) mseVideo.play().catch(() => {}); else mseVideo.pause();
+    return;
+  }
   if (state.src === 'bili') {
-    if (videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none') {
-      if (mseVideo.paused) mseVideo.play().catch(() => {}); else mseVideo.pause();
-      return;
-    }
     invoke('bili_toggle_play');
     return;
   }
@@ -3378,6 +3406,8 @@ function prevMain() {
     invoke('bili_prev').catch(e => toast(String(e), 'err'));
     return;
   }
+  // 本地曲 MV 视频开着：切歌先关视频（否则本地新曲在视频声下叠音）
+  if (videoOverlay.style.display !== 'none') closeVideo();
   invoke('prev_track');
 }
 function nextMain() {
@@ -3387,6 +3417,7 @@ function nextMain() {
     invoke('bili_next').catch(e => toast(String(e), 'err'));
     return;
   }
+  if (videoOverlay.style.display !== 'none') closeVideo();
   invoke('next_track');
 }
 
@@ -3431,6 +3462,7 @@ function updateNowRows() {
    未绑定→弹窗搜索（wbi 签名接口）→预览→绑定。绑定身份 (bvid,cid)。 */
 let MV_MAP = {};        // trackId -> {bvid,cid,title,cover,upper}
 let MV_SEARCH = null;   // 弹窗态 {trackId,dur,results}
+let MV_OPEN = null;     // MV 视频模式中对应的本地曲 trackId（null=非 MV 模式）
 
 /// 渲染后批量同步当前视图曲目的 MV 按钮态 + 标题 MV 徽标（专辑/曲目/歌单统一；无行即跳过）
 async function syncMvButtons() {
@@ -3476,24 +3508,16 @@ function mvPressEnd(tid) {
 }
 function mvPressCancel() { clearTimeout(MV_PRESS_TIMER); }
 
-/// MV 按钮单击：已绑定→播放（视频模式）；未绑定→搜索弹窗
+/// MV 按钮单击：已绑定→MV 视频模式（本地上下文不动，播放条仍显示本地曲，
+/// 关视频直接续播本地曲）；未绑定→搜索弹窗
 async function mvAction(tid) {
   const t = trackById(tid);
   if (!t) return;
   if (MV_MAP[tid]) {
     try {
       const r = await invoke('mv_resolve', { trackId: tid });
-      // 音源切到 bili（关视频后 MV 音轨继续时 bili-state 才能驱动播放条）；
-      // 乐观显示本地曲信息 + loading（loaded 事件会带回权威数据）
-      state.src = 'bili';
-      state.biliNow = {
-        tid: r.tid, title: t.title, upper: t.artist, cover: null, coverLocal: t.cover,
-        album: t.album, albumKey: t.album_key, mvTitle: MV_MAP[tid].title,
-        bvid: r.bvid, page: 1, pid: -1, mv: true, loading: true,
-      };
-      lastNpId = null;
-      syncBar();
-      openVideo(r.bvid, r.tid);
+      MV_OPEN = tid;
+      openVideo(r.bvid, r.tid, true);
     } catch (e) { toast(String(e), 'err'); }
     return;
   }
@@ -3608,10 +3632,21 @@ function mvCurRender() {
 }
 function syncBar() {
   // 视频按钮显隐统一在此同步（取代散落调用点，任何音源/状态变化必然一致）：
-  // 仅 B 站音源且有当前曲（biliNow 带 bvid）时显示；在线曲无歌词，歌词按钮隐藏
+  // B 站在线曲有 bvid → 视频图标；本地曲已绑 MV → MV 图标（点击打开 MV 视频）
   {
     const b = document.getElementById('btnVideo');
-    if (b) b.hidden = !(state.src === 'bili' && state.biliNow?.bvid);
+    const showBili = state.src === 'bili' && !!state.biliNow?.bvid;
+    const showMv = state.src === 'local' && state.curId != null && !!MV_MAP[state.curId];
+    if (b) {
+      b.hidden = !(showBili || showMv);
+      if (showMv && !showBili) {
+        b.innerHTML = '<span style="font-size:11px;font-weight:800;letter-spacing:.5px;color:#ff9a6c">MV</span>';
+        b.title = '播放本曲 MV（B 站视频）';
+      } else {
+        b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>';
+        b.title = '看视频（MSE 播放，画质随登录态）';
+      }
+    }
     const bl = document.getElementById('btnLyrics');
     if (bl) bl.hidden = false; // 在线曲也支持歌词（手动搜索/粘贴）
     // 官方播放器播放时：播放/暂停与进度拖动交给 B 站页面（禁用底部控制，
@@ -3668,11 +3703,16 @@ function syncBar() {
       } // end 非MV（在线歌单曲目）
     } else {
       npCover.innerHTML = t ? cover(t.cover, t.album, 56, 8) : cover(null, '好好听歌', 56, 8);
-      npTitle.textContent = t ? t.title : '—';
-      // 副标题：艺人（逐个可点开歌手页）· 专辑（点击打开专辑页）
-      npArtist.innerHTML = t
+      // 本地曲 MV 视频开着：标题加 MV 徽标、副标题切视频态（进度由视频事件驱动）
+      const mvOn = MV_OPEN != null && videoOverlay.style.display !== 'none';
+      npTitle.innerHTML = t
+        ? `${esc(t.title)}${mvOn ? ' <span class="badge b-video" title="B 站 MV 视频播放中">MV</span>' : ''}`
+        : '—';
+      npArtist.innerHTML = mvOn
+        ? (mseVideo.style.display !== 'none' ? 'MV 视频播放中 · 进度即视频进度' : 'MV 视频播放中 · B 站官方播放器')
+        : (t
         ? `${artistsOf(t.artist).slice(0, 2).map(n => `<span class="np-link" onclick="event.stopPropagation();go('artist','${enc(n)}')" title="打开歌手页">${esc(n)}</span>`).join('、')}${artistsOf(t.artist).length > 2 ? ' 等' + artistsOf(t.artist).length + ' 位' : ''} · <span class="np-link" onclick="event.stopPropagation();go('album','${enc(t.album_key)}')" title="打开专辑">${esc(t.album)}</span>`
-        : '';
+        : '');
     }
   }
   tCur.textContent = fmt(state.t); tDur.textContent = fmt(state.dur);
@@ -4406,6 +4446,8 @@ async function doRemoveRoot(path, btn) {
       // 双管线互斥：本地 ticker 恒发事件（暂停也发），B 站播放时必须忽略，
       // 否则两路事件交替改写 state.t/dur → 时间轴来回跳变闪烁
       if (state.src !== 'local') return;
+      // MV 视频开着时播放条由视频事件驱动（本地已暂停，事件会拿冻结位置覆盖视频进度）
+      if (videoOverlay.style.display !== 'none' && mseVideo.style.display !== 'none') return;
       const p = e.payload;
       state.playing = p.playing; state.t = p.position; state.dur = p.duration;
       state.shuffle = p.shuffle; state.queueIndex = p.queue_index;

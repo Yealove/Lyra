@@ -75,7 +75,7 @@
       </div>
     </div>
     <div id="rightbar">
-      <button class="pbtn" id="btnVideo" title="看视频（MSE 播放，画质随登录态）" onclick="(videoOverlay.style.display==='none' ? openVideo(state.biliNow?.bvid, state.biliNow?.tid) : closeVideo())" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg></button>
+      <button class="pbtn" id="btnVideo" title="看视频（MSE 播放，画质随登录态）" onclick="videoBtnClick()" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg></button>
       <button class="pbtn" id="btnQueue" title="队列" onclick="toggleDrawer()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><path d="M3 6h13"/><path d="M3 12h13"/><path d="M3 18h9"/><circle cx="18.5" cy="17.5" r="2.5"/><path d="M21 15V6"/></svg></button>
       <button class="pbtn" id="btnLyrics" title="歌词" onclick="toggleLyrics()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>
       <button class="pbtn" id="btnVol" title="音量（点击静音，悬停调节）" onclick="toggleMute()">
