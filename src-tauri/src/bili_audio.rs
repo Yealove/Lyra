@@ -1,9 +1,12 @@
 //! B 站音乐模式独立音频管线（设计见 docs/在线歌单-B站.md §4.2/4.3）
 //! 与本地 Hi-Fi 管线（audio.rs）物理隔离：自建第二个 OutputStream，零修改核心。
-//! 简化链路：不做 rubato/EQ/交叉淡入（192k lossy 无 bit-perfect 意义），
+//! 简化链路：不做 rubato/交叉淡入（192k lossy 无 bit-perfect 意义）；
+//! EQ 已接入——EqSrc 消费端滤波，与本地管线共用 EqProcessor/EqShared
+//! （set_eq 命令双推送，独立 OutputStream 各自消费）。
 //! rodio 内置线性转换直通；Source 内同步解码（互斥保证同时仅一路出声，
 //! HttpRangeReader 4MB 大块预取使 next() 绝大多数走内存）。
 
+use crate::audio::{EqProcessor, EqShared};
 use rodio::{Decoder, OutputStream, Sink, Source};
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -204,6 +207,9 @@ pub struct BiliPlayer {
     pub shuffle: AtomicBool,
     /// 当前曲的音频流 URL（seek 重建解码器时复用，省一次 resolve 网络往返）
     pub cur_url: Mutex<Option<String>>,
+    /// EQ 共享参数（独立管线独立实例；set_eq 命令同时推送本地与 B 站两侧，
+    /// 音频线程消费端原子读取、下一样本即生效）
+    pub eq: Arc<EqShared>,
 }
 
 impl BiliPlayer {
@@ -211,9 +217,11 @@ impl BiliPlayer {
         let (tx, rx) = std::sync::mpsc::channel::<BiliCmd>();
         let st = Arc::new(BiliShared::new());
         let st2 = st.clone();
+        let eq = Arc::new(EqShared::new());
+        let eq2 = eq.clone();
         std::thread::Builder::new()
             .name("lyra-bili-audio".into())
-            .spawn(move || bili_audio_thread(rx, st2))
+            .spawn(move || bili_audio_thread(rx, st2, eq2))
             .map_err(|e| format!("启动 B 站音频线程失败: {e}"))?;
         Ok(Self {
             tx,
@@ -224,6 +232,7 @@ impl BiliPlayer {
             pending_pos_ms: AtomicU64::new(0),
             shuffle: AtomicBool::new(false),
             cur_url: Mutex::new(None),
+            eq,
         })
     }
 
@@ -241,6 +250,14 @@ impl BiliPlayer {
             }
         }
         base
+    }
+
+    /// EQ 参数写入（音频线程消费端原子读取，下一样本即生效）——
+    /// 与本地 Player::set_eq 同构，set_eq 命令两侧同时推送
+    pub fn set_eq(&self, enabled: bool, gains: &[f32], tone_on: bool, bass: f32, treble: f32) {
+        self.eq.enabled.store(enabled, Ordering::Relaxed);
+        self.eq.set_gains(gains);
+        self.eq.set_tone(tone_on, bass, treble);
     }
 }
 
@@ -280,8 +297,49 @@ impl Source for SharedDecSrc {
     }
 }
 
+/// EQ 消费端滤波包装：SharedDecSrc 解出的样本先过 EQ 再喂 sink。
+/// 与本地管线共用 EqProcessor（f64 系数、headroom 防削波、平坦段直通——
+/// EQ/音调全关时零开销 bit-exact）；参数经 Arc<EqShared> 原子共享，
+/// set_eq 推送后下一样本即用新系数。系数按**源采样率**计算：
+/// 样本在 rodio 线性转换层之前仍处于源率，滤波必须在转换前完成才准确。
+struct EqSrc {
+    inner: SharedDecSrc,
+    eqp: EqProcessor,
+    eq: Arc<EqShared>,
+    ch_i: usize,
+    ch_n: usize,
+}
+
+impl Iterator for EqSrc {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        let s = self.inner.next()?;
+        let enabled = self.eq.enabled.load(Ordering::Relaxed);
+        let gains = self.eq.gains();
+        let tone = self.eq.tone();
+        let y = self.eqp.process(s, self.ch_i, &gains, enabled, tone);
+        self.ch_i = (self.ch_i + 1) % self.ch_n;
+        Some(y)
+    }
+}
+
+impl Source for EqSrc {
+    fn current_frame_len(&self) -> Option<usize> {
+        self.inner.current_frame_len()
+    }
+    fn channels(&self) -> u16 {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        self.inner.total_duration()
+    }
+}
+
 /// 专用音频线程：唯一持有 B 站侧 OutputStream / Sink / Decoder
-fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
+fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>, eq: Arc<EqShared>) {
     let (_stream, handle): (OutputStream, _) = match OutputStream::try_default() {
         Ok(x) => x,
         Err(e) => {
@@ -307,10 +365,24 @@ fn bili_audio_thread(rx: Receiver<BiliCmd>, st: Arc<BiliShared>) {
                 }
                 let d = Arc::new(Mutex::new(Some(dec_in)));
                 dec = Some(d.clone());
+                // EQ 按源率/声道建系数（元数据读取，无 IO）——样本在 rodio
+                // 转换层之前仍是源采样率，滤波在转换前完成才准确
+                let (ch, sr) = {
+                    let g = d.lock().unwrap_or_else(|p| p.into_inner());
+                    g.as_ref()
+                        .map(|dd| (dd.channels() as usize, dd.sample_rate()))
+                        .unwrap_or((2usize, 44100u32))
+                };
                 let vol = f32::from_bits(st.volume.load(Ordering::Relaxed));
                 if let Some(s) = &sink {
                     s.set_volume(vol);
-                    s.append(SharedDecSrc { dec: d });
+                    s.append(EqSrc {
+                        inner: SharedDecSrc { dec: d },
+                        eqp: EqProcessor::new(ch, sr),
+                        eq: eq.clone(),
+                        ch_i: 0,
+                        ch_n: ch.max(1),
+                    });
                 }
                 st.pos_base_ms.store(start_ms, Ordering::Relaxed);
                 *st.last_resume.lock().unwrap() = Some(Instant::now());
@@ -636,5 +708,82 @@ mod tests {
             }
         }
         println!("== {n_ok} 个正常 ==");
+    }
+
+    /// EQ 接入验证：手工 WAV（1kHz 正弦，IEEE float32）→ Decoder → EqSrc。
+    /// - EQ/音调全关：必须 bit-exact 直通（EqProcessor 无生效段零开销）
+    /// - 启用 +12dB@1kHz：样本被滤波（与原始不同）且不越界（headroom 防削波）
+    /// cargo test eq_src_bypass
+    #[test]
+    fn eq_src_bypass_and_filter() {
+        use std::io::Cursor;
+
+        /// 0.2s 44.1kHz 立体声 1kHz 正弦（幅 0.5）f32 WAV
+        fn wav_sine() -> Vec<u8> {
+            const SR: u32 = 44100;
+            const N: usize = SR as usize / 5;
+            let mut data = Vec::with_capacity(N * 8);
+            for i in 0..N {
+                let v = (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / SR as f64).sin() as f32
+                    * 0.5;
+                data.extend_from_slice(&v.to_le_bytes());
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+            let mut h = Vec::with_capacity(44 + data.len());
+            h.extend_from_slice(b"RIFF");
+            h.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+            h.extend_from_slice(b"WAVEfmt ");
+            h.extend_from_slice(&16u32.to_le_bytes()); // fmt 块长
+            h.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
+            h.extend_from_slice(&2u16.to_le_bytes()); // 立体声
+            h.extend_from_slice(&SR.to_le_bytes());
+            h.extend_from_slice(&(SR * 8).to_le_bytes()); // 字节率
+            h.extend_from_slice(&8u16.to_le_bytes()); // 块对齐
+            h.extend_from_slice(&32u16.to_le_bytes()); // 位深
+            h.extend_from_slice(b"data");
+            h.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            h.extend_from_slice(&data);
+            h
+        }
+
+        let raw: Vec<f32> = {
+            let dec =
+                Decoder::new(Box::new(Cursor::new(wav_sine())) as Box<dyn ReadSeek>).unwrap();
+            dec.collect()
+        };
+        assert!(raw.len() > 1000, "解码样本过少: {}", raw.len());
+
+        let eq = Arc::new(EqShared::new());
+        let collect = |eq: Arc<EqShared>| -> Vec<f32> {
+            let dec =
+                Decoder::new(Box::new(Cursor::new(wav_sine())) as Box<dyn ReadSeek>).unwrap();
+            let d = Arc::new(Mutex::new(Some(dec)));
+            let mut src = EqSrc {
+                inner: SharedDecSrc { dec: d },
+                eqp: EqProcessor::new(2, 44100),
+                eq,
+                ch_i: 0,
+                ch_n: 2,
+            };
+            std::iter::from_fn(|| src.next()).collect()
+        };
+
+        // 关闭态：直通 bit-exact（与裸解码逐样本比对）
+        let out = collect(eq.clone());
+        assert_eq!(out.len(), raw.len());
+        assert!(
+            out.iter().zip(&raw).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "EQ 关闭时必须 bit-exact 直通"
+        );
+
+        // 启用 +12dB@1kHz（第 6 段）：样本变化且无越界
+        eq.enabled.store(true, Ordering::Relaxed);
+        eq.set_gains(&[0.0, 0.0, 0.0, 0.0, 0.0, 12.0, 0.0, 0.0, 0.0, 0.0]);
+        let out = collect(eq);
+        assert!(
+            out.iter().zip(&raw).any(|(a, b)| a.to_bits() != b.to_bits()),
+            "启用 EQ 后样本应被滤波"
+        );
+        assert!(out.iter().all(|s| s.abs() <= 1.0), "headroom 应防削波");
     }
 }

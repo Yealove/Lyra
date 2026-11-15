@@ -3246,6 +3246,11 @@ fn set_eq(
         treble.unwrap_or(cur_treble),
     );
     player.set_eq(enabled, &gains, t_on, t_bass, t_treble);
+    // 双管线同步：B 站独立管线（独立 OutputStream）同构 EQ，需单独推送参数；
+    // B 站音频线程消费端原子读取，下一样本即生效
+    if let Some(bp) = app.try_state::<BiliPlayer>() {
+        bp.set_eq(enabled, &gains, t_on, t_bass, t_treble);
+    }
     let mut cfg = read_cfg(&app);
     cfg["eq_on"] = serde_json::json!(enabled);
     cfg["eq"] = serde_json::json!(gains);
@@ -4648,6 +4653,10 @@ fn main() {
                 let t_bass = cfgv["tone_bass"].as_f64().unwrap_or(0.0) as f32;
                 let t_treble = cfgv["tone_treble"].as_f64().unwrap_or(0.0) as f32;
                 player.set_eq(eq_on, &gains, t_on, t_bass, t_treble);
+                // B 站管线同步 EQ 配置（BiliPlayer 在此前已 manage）
+                if let Some(bp) = app.try_state::<BiliPlayer>() {
+                    bp.set_eq(eq_on, &gains, t_on, t_bass, t_treble);
+                }
             }
             app.manage(player);
             // —— souvlaki：媒体键 + Now Playing（设计文档 7.1，专用线程）——

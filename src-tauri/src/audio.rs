@@ -228,8 +228,14 @@ pub struct EqShared {
     treble: AtomicU32,
 }
 
+impl Default for EqShared {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl EqShared {
-    fn new() -> Self {
+    pub fn new() -> Self {
         EqShared {
             enabled: AtomicBool::new(false),
             gains: std::array::from_fn(|_| AtomicU32::new(0f32.to_bits())),
