@@ -359,7 +359,7 @@ function trow(t, opt = {}) {
      <span class="ply"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></span>
      <span class="num">${opt.no ?? '·'}</span><span class="eq"><i></i><i></i><i></i></span>
    </div>
-   <div class="ti"><div class="t">${esc(t.title)} ${t.source !== 'tag' ? sbadge(t.source) : ''}${t.has_lyrics ? ' <span class="badge b-online b-lyr">词</span>' : ''}${t.has_tr ? '<span class="badge b-tr">译</span>' : ''}</div></div>
+   <div class="ti"><div class="t">${esc(t.title)} ${t.source !== 'tag' ? sbadge(t.source) : ''}${t.has_lyrics ? ' <span class="badge b-online b-lyr">词</span>' : ''}${t.has_tr ? '<span class="badge b-tr">译</span>' : ''}${MV_MAP[t.id] ? '<span class="badge b-video b-mv">MV</span>' : ''}</div></div>
    <div class="ar">${opt.path && t.file_path
       ? `<span title="${esc(t.file_path)}" style="font-family:ui-monospace,monospace;font-size:11px;color:var(--tx2)">${esc(t.file_path.split('/').slice(-2).join('/'))}</span>`
       : opt.sort ? `<span class="muted">disc ${t.disc} · track ${t.track_no || '—'}</span>` : esc(t.album)}</div>
@@ -368,7 +368,7 @@ function trow(t, opt = {}) {
      <button class="icobtn" title="加入歌单" onclick="addMenu(${t.id},event)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="13" height="13" style="display:block"><path d="M12 5v14M5 12h14"/></svg></button>
      <button class="icobtn" title="${t.has_lyrics ? '查看歌词' : '在线获取歌词（LRCLIB）'}" onclick="event.stopPropagation();lyricsAction(${t.id},this)">词</button>
      <button class="icobtn" title="隐藏（cue 整轨等长音频，设置 → 已隐藏 可恢复）" onclick="event.stopPropagation();doHide(${t.id})">藏</button>
-     <button class="icobtn mv-b${MV_MAP[t.id] ? ' on' : ''}" title="${MV_MAP[t.id] ? '播放 MV（' + (MV_MAP[t.id].title || '') + '）' : '搜索并绑定 B 站 MV'}" onclick="event.stopPropagation();mvAction(${t.id})">MV</button>
+     <button class="icobtn mv-b${MV_MAP[t.id] ? ' on' : ''}" title="${MV_MAP[t.id] ? '单击播放 MV · 长按搜索/换绑/解绑' : '搜索并绑定 B 站 MV'}" onclick="event.stopPropagation()" onpointerdown="event.stopPropagation();mvPressStart(${t.id})" onpointerup="event.stopPropagation();mvPressEnd(${t.id})" onpointerleave="mvPressCancel()" onpointercancel="mvPressCancel()" oncontextmenu="event.preventDefault();event.stopPropagation()">MV</button>
    </span></div></div>`;
 }
 function vArtists() {
@@ -3432,7 +3432,7 @@ function updateNowRows() {
 let MV_MAP = {};        // trackId -> {bvid,cid,title,cover,upper}
 let MV_SEARCH = null;   // 弹窗态 {trackId,dur,results}
 
-/// 渲染后批量同步当前视图曲目的 MV 按钮态（专辑/曲目/歌单统一；无行即跳过）
+/// 渲染后批量同步当前视图曲目的 MV 按钮态 + 标题 MV 徽标（专辑/曲目/歌单统一；无行即跳过）
 async function syncMvButtons() {
   const rows = document.querySelectorAll('.trk[data-tid]');
   if (!rows.length) return;
@@ -3440,13 +3440,43 @@ async function syncMvButtons() {
   try {
     Object.assign(MV_MAP, await invoke('mv_bindings_for', { trackIds: ids }));
   } catch { return; }
-  rows.forEach(r => {
+  rows.forEach(r => syncMvRowState(r.dataset.tid));
+}
+
+/// 同步单行：按钮高亮 + 标题徽标（绑定后/解绑后即时刷新用）
+function syncMvRowState(tid) {
+  const bound = !!MV_MAP[tid];
+  document.querySelectorAll(`.trk[data-tid="${tid}"]`).forEach(r => {
     const b = r.querySelector('.mv-b');
-    if (b) b.classList.toggle('on', !!MV_MAP[r.dataset.tid]);
+    if (b) b.classList.toggle('on', bound);
+    const tEl = r.querySelector('.ti .t');
+    if (tEl) {
+      const badge = tEl.querySelector('.b-mv');
+      if (bound && !badge) tEl.insertAdjacentHTML('beforeend', ' <span class="badge b-video b-mv">MV</span>');
+      else if (!bound && badge) badge.remove();
+    }
   });
 }
 
-/// MV 按钮入口：已绑定播放（视频模式）；未绑定开搜索弹窗
+/// 长按（500ms）→ 搜索/换绑弹窗；单击由 mvPressEnd 判定分发
+let MV_PRESS_TIMER = null, MV_FIRED = false;
+function mvPressStart(tid) {
+  MV_FIRED = false;
+  clearTimeout(MV_PRESS_TIMER);
+  MV_PRESS_TIMER = setTimeout(() => {
+    MV_FIRED = true;
+    const t = trackById(tid);
+    if (t) mvSearchOpen(t);
+  }, 500);
+}
+function mvPressEnd(tid) {
+  clearTimeout(MV_PRESS_TIMER);
+  if (MV_FIRED) { MV_FIRED = false; return; } // 长按已处理
+  mvAction(tid);
+}
+function mvPressCancel() { clearTimeout(MV_PRESS_TIMER); }
+
+/// MV 按钮单击：已绑定→播放（视频模式）；未绑定→搜索弹窗
 async function mvAction(tid) {
   const t = trackById(tid);
   if (!t) return;
@@ -3540,7 +3570,7 @@ async function mvBind(i) {
       cover: v.cover || null, duration: v.duration, upper: v.upper,
     });
     MV_MAP[trackId] = { bvid: v.bvid, cid: 0, title: v.title, cover: v.cover, upper: v.upper };
-    document.querySelectorAll(`.trk[data-tid="${trackId}"] .mv-b`).forEach(b => b.classList.add('on'));
+    syncMvRowState(trackId);
     toast('MV 已绑定', 'ok');
     mvCurRender();
   } catch (e) { toast(String(e), 'err'); }
@@ -3551,7 +3581,7 @@ async function mvUnbind() {
   try {
     await invoke('mv_unbind', { trackId });
     delete MV_MAP[trackId];
-    document.querySelectorAll(`.trk[data-tid="${trackId}"] .mv-b`).forEach(b => b.classList.remove('on'));
+    syncMvRowState(trackId);
     toast('已解绑', 'info');
     mvCurRender();
   } catch (e) { toast(String(e), 'err'); }
