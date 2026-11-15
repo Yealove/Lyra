@@ -726,6 +726,25 @@ pub fn remove_playlist(conn: &Connection, id: i64) -> Result<(), String> {
     Ok(())
 }
 
+// ================= 在线曲歌词（LRCLIB，用户手动搜索）=================
+
+
+/// 保存在线曲歌词（LRC 或纯文本）
+pub fn save_lyrics(conn: &Connection, tid: i64, lrc: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE bili_tracks SET lyrics=?1 WHERE id=?2",
+        rusqlite::params![lrc, tid],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 读取在线曲歌词（无则空串）
+pub fn get_lyrics(conn: &Connection, tid: i64) -> String {
+    conn.query_row("SELECT COALESCE(lyrics,'') FROM bili_tracks WHERE id=?1", [tid], |r| r.get(0))
+        .unwrap_or_default()
+}
+
 pub fn remove_track(conn: &Connection, tid: i64) -> Result<(), String> {
     conn.execute("DELETE FROM bili_tracks WHERE id=?1", [tid])
         .map_err(|e| e.to_string())?;

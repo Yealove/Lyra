@@ -1411,7 +1411,11 @@ fn bili_load_and_play(
     }
     let _ = app.emit(
         "bili-track-loaded",
-        serde_json::json!({ "tid": tid, "title": title, "index": idx }),
+        serde_json::json!({
+            "tid": tid, "title": title, "index": idx,
+            // 来源歌单 id：播放条副标题显示歌单名并支持点击跳转
+            "pid": bp.cur_pid.load(std::sync::atomic::Ordering::Relaxed),
+        }),
     );
     // 链式预载后 3 首（乱序点击也常有命中；命中即零网络切换）
     for k in 1..=3 {
@@ -1711,15 +1715,44 @@ fn bili_remove_playlist(db: State<'_, Mutex<Db>>, id: i64) -> Result<(), String>
     bili::remove_playlist(&db.lock().unwrap().0, id)
 }
 
-#[tauri::command]
-fn bili_remove_track(db: State<'_, Mutex<Db>>, tid: i64) -> Result<(), String> {
-    bili::remove_track(&db.lock().unwrap().0, tid)
-}
-
 /// 局部隐藏/恢复：仅当前歌单生效（同 bvid 其他歌单不受影响）
 #[tauri::command]
 fn bili_hide_track(db: State<'_, Mutex<Db>>, tid: i64, hidden: bool) -> Result<(), String> {
     bili::hide_track(&db.lock().unwrap().0, tid, hidden)
+}
+
+/// 在线曲歌词搜索：与本地 lyrics_search 同构（自定义源 + LRCLIB 分组），
+/// 关键词由用户输入（在线曲无元数据）
+#[tauri::command]
+async fn bili_lyrics_search(
+    keyword: String,
+    base_url: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let q = keyword.trim().to_string();
+    if q.is_empty() {
+        return Err("请输入关键词".into());
+    }
+    // 在线曲无元数据：title=用户关键词、artist 空（LRCLIB 走 q= 混合搜索）
+    let info = lyrics::FetchInfo { title: q.clone(), artist: String::new(), album: String::new(), duration: 0.0 };
+    let groups = lyrics::search_groups(&info, base_url.as_deref()).await;
+    Ok(serde_json::json!({ "groups": groups, "keyword": q }))
+}
+
+/// 保存在线曲歌词
+#[tauri::command]
+fn bili_lyrics_save(db: State<'_, Mutex<Db>>, tid: i64, lrc: String) -> Result<(), String> {
+    bili::save_lyrics(&db.lock().unwrap().0, tid, &lrc)
+}
+
+/// 读取在线曲歌词
+#[tauri::command]
+fn bili_lyrics_get(db: State<'_, Mutex<Db>>, tid: i64) -> String {
+    bili::get_lyrics(&db.lock().unwrap().0, tid)
+}
+
+#[tauri::command]
+fn bili_remove_track(db: State<'_, Mutex<Db>>, tid: i64) -> Result<(), String> {
+    bili::remove_track(&db.lock().unwrap().0, tid)
 }
 
 #[tauri::command]
@@ -3341,65 +3374,7 @@ async fn lyrics_search(
         let g = db.lock().unwrap();
         lyrics::track_for_fetch(&g.0, track_id)
     }.ok_or("曲目不存在")?;
-    let mut groups: Vec<serde_json::Value> = Vec::new();
-    // 自定义源候选（占位艺人不传，避免污染搜索）
-    let (_, q_artist) = search_terms_clean(&info.title, &info.artist);
-    let base = base_url.filter(|s| !s.trim().is_empty());
-    if let Some(b) = &base {
-        let url = format!("{}/lyrics-search?artist={}&title={}&duration={}",
-            b.trim_end_matches('/'),
-            lyrics::urlencode(&q_artist), lyrics::urlencode(&info.title),
-            info.duration as i64);
-        match reqwest::Client::builder().user_agent("Lyra/0.1").timeout(std::time::Duration::from_secs(8)).build()
-            .map_err(|e| e.to_string())?.get(&url).send().await
-        {
-            Ok(r) if r.status().is_success() => {
-                if let Ok(list) = r.json::<serde_json::Value>().await {
-                    if let Some(mut arr) = list.as_array().cloned() {
-                        // 列表期即标注翻译：并发拉正文检测 translation（签名搜索候选
-                        // 通常 ≤10 条；上限 16 防爆，失败条目退回预览时回填）
-                        let mut js = tokio::task::JoinSet::new();
-                        const PROBE_MAX: usize = 16;
-                        for (i, x) in arr.iter().enumerate().take(PROBE_MAX) {
-                            let base2 = b.clone();
-                            let nid = x["id"].as_i64().unwrap_or(0);
-                            js.spawn(async move {
-                                let u = format!("{}/lyrics-by-id?id={}", base2.trim_end_matches('/'), nid);
-                                let has = async {
-                                    let cl = reqwest::Client::builder()
-                                        .user_agent("Lyra/0.1")
-                                        .timeout(std::time::Duration::from_secs(6))
-                                        .build()
-                                        .ok()?;
-                                    let v: serde_json::Value = cl.get(&u).send().await.ok()?.json().await.ok()?;
-                                    Some(v["translation"].as_str().map(|s| !s.trim().is_empty()).unwrap_or(false))
-                                }.await;
-                                (i, has.unwrap_or(false))
-                            });
-                        }
-                        let mut flags = vec![false; arr.len().min(PROBE_MAX)];
-                        while let Some(r) = js.join_next().await {
-                            if let Ok((i, f)) = r {
-                                if i < flags.len() { flags[i] = f; }
-                            }
-                        }
-                        for (i, x) in arr.iter_mut().enumerate() {
-                            if i < flags.len() {
-                                x["has_tr"] = serde_json::Value::Bool(flags[i]);
-                            }
-                        }
-                        groups.push(serde_json::json!({ "src": "自定义源", "items": arr }));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    // LRCLIB 候选
-    match lyrics::lrclib_search(&info).await {
-        Ok(list) => groups.push(serde_json::json!({ "src": "LRCLIB", "items": list })),
-        Err(e) => eprintln!("[lyrics] LRCLIB 搜索失败: {e}"),
-    }
+    let groups = lyrics::search_groups(&info, base_url.as_deref()).await;
     Ok(serde_json::json!({ "groups": groups, "track": { "title": info.title, "artist": info.artist } }))
 }
 
@@ -4986,7 +4961,14 @@ fn main() {
             bili_rename_playlist,
             bili_remove_playlist,
             bili_remove_track,
+            bili_lyrics_search,
+            bili_lyrics_save,
+            bili_lyrics_get,
             bili_hide_track,
+            bili_remove_track,
+            bili_lyrics_search,
+            bili_lyrics_save,
+            bili_lyrics_get,
             bili_hidden_tracks,
             bili_sync_webview_cookie,
             bili_login_open,

@@ -496,6 +496,123 @@ mod tests {
 
 
 /// LRCLIB 多候选搜索（歌词选择面板用）：返回前 8 条（含正文，选中即用）
+/// 关键词搜索 LRCLIB（?q=，支持"歌名 歌手"混合词；在线曲无分列元数据时用）。
+/// item 字段与 lrclib_search 完全同构
+pub async fn lrclib_search_q(q: &str) -> Result<Vec<serde_json::Value>, String> {
+    let url = format!("https://lrclib.net/api/search?q={}", urlencode(q));
+    let resp = reqwest::Client::builder()
+        .user_agent("Lyra/0.1 (local-first music player)")
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("LRCLIB 请求失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("LRCLIB 返回 {}", resp.status()));
+    }
+    let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    if let Some(arr) = v.as_array() {
+        for x in arr.iter().take(8) {
+            let dur = x["duration"].as_f64().unwrap_or(0.0);
+            let body = x["syncedLyrics"].as_str().filter(|s| !s.is_empty())
+                .or(x["plainLyrics"].as_str()).unwrap_or("");
+            let has_tr = parse_lrc(body).iter().any(|l| l.tr.is_some());
+            out.push(serde_json::json!({
+                "id": x["id"].as_i64().unwrap_or(0),
+                "title": x["trackName"].as_str().unwrap_or(""),
+                "artist": x["artistName"].as_str().unwrap_or(""),
+                "album": x["albumName"].as_str().unwrap_or(""),
+                "duration": dur as i64,
+                "synced": x["syncedLyrics"].as_str().is_some(),
+                "dur_ok": true,
+                "has_tr": has_tr,
+                "body": body,
+            }));
+        }
+    }
+    Ok(out)
+}
+
+/// 歌词搜索主体（自定义源 + LRCLIB 分组）——本地曲（曲目元数据）与
+/// 在线曲（用户关键词，artist 传空 → LRCLIB 走 q= 混合搜索）共用
+pub async fn search_groups(
+    info: &FetchInfo,
+    base_url: Option<&str>,
+) -> Vec<serde_json::Value> {
+    let mut groups: Vec<serde_json::Value> = Vec::new();
+    // 自定义源候选
+    let base = base_url.filter(|s| !s.trim().is_empty());
+    if let Some(b) = &base {
+        let url = format!(
+            "{}/lyrics-search?artist={}&title={}&duration={}",
+            b.trim_end_matches('/'),
+            urlencode(&info.artist),
+            urlencode(&info.title),
+            info.duration as i64
+        );
+        if let Ok(cl) = reqwest::Client::builder()
+            .user_agent("Lyra/0.1")
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+        {
+            if let Ok(resp) = cl.get(&url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(list) = resp.json::<serde_json::Value>().await {
+                        if let Some(mut arr) = list.as_array().cloned() {
+                            // 并发探测翻译（列表期即标注"译"，与原实现一致）
+                            let mut js = tokio::task::JoinSet::new();
+                            const PROBE_MAX: usize = 16;
+                            for (i, x) in arr.iter().enumerate().take(PROBE_MAX) {
+                                let base2 = (*b).to_string();
+                                let nid = x["id"].as_i64().unwrap_or(0);
+                                js.spawn(async move {
+                                    let u = format!("{}/lyrics-by-id?id={}", base2.trim_end_matches('/'), nid);
+                                    let has = async {
+                                        let cl2 = reqwest::Client::builder()
+                                            .user_agent("Lyra/0.1")
+                                            .timeout(std::time::Duration::from_secs(6))
+                                            .build()
+                                            .ok()?;
+                                        let v: serde_json::Value = cl2.get(&u).send().await.ok()?.json().await.ok()?;
+                                        Some(v["translation"].as_str().map(|s| !s.trim().is_empty()).unwrap_or(false))
+                                    }.await;
+                                    (i, has.unwrap_or(false))
+                                });
+                            }
+                            let mut flags = vec![false; arr.len().min(PROBE_MAX)];
+                            while let Some(r) = js.join_next().await {
+                                if let Ok((i, f)) = r {
+                                    if i < flags.len() { flags[i] = f; }
+                                }
+                            }
+                            for (i, x) in arr.iter_mut().enumerate() {
+                                if i < flags.len() {
+                                    x["has_tr"] = serde_json::Value::Bool(flags[i]);
+                                }
+                            }
+                            groups.push(serde_json::json!({ "src": "自定义源", "items": arr }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // LRCLIB 候选：artist 空（在线曲关键词）走 q= 混合；否则分列搜索
+    let lr = if info.artist.trim().is_empty() {
+        lrclib_search_q(&info.title).await
+    } else {
+        lrclib_search(info).await
+    };
+    match lr {
+        Ok(list) => groups.push(serde_json::json!({ "src": "LRCLIB", "items": list })),
+        Err(e) => eprintln!("[lyrics] LRCLIB 搜索失败: {e}"),
+    }
+    groups
+}
+
 pub async fn lrclib_search(info: &FetchInfo) -> Result<Vec<serde_json::Value>, String> {
     use std::time::Duration;
     let url = format!(

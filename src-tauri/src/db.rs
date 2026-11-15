@@ -184,6 +184,7 @@ const MIGRATIONS: &[Migration] = &[
         playlist_id INTEGER NOT NULL REFERENCES bili_playlists(id) ON DELETE CASCADE,
         position INTEGER NOT NULL,
         page INTEGER NOT NULL DEFAULT 1,
+  lyrics TEXT,
         hidden INTEGER NOT NULL DEFAULT 0,
         cached INTEGER NOT NULL DEFAULT 0,
         added_at INTEGER NOT NULL,
@@ -200,10 +201,13 @@ const MIGRATIONS: &[Migration] = &[
     // 保存导入时的原始链接（可追溯/可重新解析，详情页展示）
     (8, "在线歌单保存来源原始链接",
      "ALTER TABLE bili_playlists ADD COLUMN src_url TEXT;"),
+    // 在线曲歌词（用户手动搜索/粘贴，LRC 文本）
+    (9, "在线曲支持歌词",
+     "ALTER TABLE bili_tracks ADD COLUMN lyrics TEXT;"),
 ];
 
 /// 当前程序支持的库结构版本（有迁移条目时 = 末条版本号）
-const DB_VERSION: i64 = 8;
+const DB_VERSION: i64 = 9;
 
 fn run_migrations(conn: &Connection, db_path: Option<&PathBuf>) -> Result<(), String> {
     run_migrations_with(conn, db_path.map(|p| p as &std::path::Path), MIGRATIONS, DB_VERSION)
@@ -664,6 +668,7 @@ CREATE TABLE IF NOT EXISTS bili_tracks(
   playlist_id INTEGER NOT NULL REFERENCES bili_playlists(id) ON DELETE CASCADE,
   position INTEGER NOT NULL,
   page INTEGER NOT NULL DEFAULT 1,
+  lyrics TEXT,
   hidden INTEGER NOT NULL DEFAULT 0,
   cached INTEGER NOT NULL DEFAULT 0,
   added_at INTEGER NOT NULL,

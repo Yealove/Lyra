@@ -156,7 +156,7 @@ function vSmart() {
   const ts = SMART_TRACKS;
   return `<div class="h-row"><h1>${m.title}</h1><span class="sub">${ts.length} 首 · ${m.sub}</span>
     <span class="grow" style="flex:1"></span>
-    ${ts.length ? '<button class="btn pri" onclick="playSmart()">▶ 播放全部</button>' : ''}</div>
+    ${ts.length ? '<button class="btn pri" onclick="playSmart()">' + UI.play + ' 播放全部</button>' : ''}</div>
   <div class="tlist"><div class="tlist-h"><span>#</span><span>标题</span><span>专辑</span><span>时长</span></div>
   ${ts.length ? ts.map((t, k) => trow(t, { no: k + 1 })).join('')
    : `<div class="empty">还没有内容<br><span class="muted">${state.smartKind === 'favorites' ? '曲目行尾 ♥ 收藏' : '播放过的曲目会出现在这里'}</span></div>`}</div>`;
@@ -320,7 +320,7 @@ function vPlaylistsAll() {
         <div class="a">${p.hasNew ? '<span class="badge b-new" style="margin-right:4px">NEW</span>' : ''}<span class="pv-kind">在线</span>${p.count} 首</div></div></div>`).join('');
   return `<div class="h-row"><h1>歌单</h1><span class="sub">${total} 个（本地 ${local.length} · 在线 ${online.length}）</span>
       <span style="flex:1"></span>
-      <button class="btn pri" onclick="uiNewPlaylist()">＋ 新建歌单</button></div>
+      <button class="btn pri" onclick="uiNewPlaylist()">${UI.plus} 新建歌单</button></div>
     <div class="grid">${localCards}${onlineCards}</div>`;
 }
 
@@ -339,7 +339,7 @@ function vAlbum() {
     <h1 style="display:flex;align-items:center;gap:10px">${esc(a.album)}</h1>
     <div class="meta"><b>${esc(fmtArtists(a.artist))}</b>${a.year ? ' · ' + a.year : ''} · ${ts.length} 首 · ${fmt(a.duration)} ${sbadge(a.source)}</div>
     <div class="acts">
-      <button class="btn pri" onclick="playAlbumNow('${enc(a.album_key)}')">▶ 播放全部</button>
+      <button class="btn pri" onclick="playAlbumNow('${enc(a.album_key)}')">${UI.play} 播放全部</button>
       <button class="btn" onclick="fetchAlbumLyrics('${enc(a.album_key)}')">获取本专辑歌词（LRCLIB）</button>
     </div></div></div>
   <div class="tlist"><div class="tlist-h"><span>#</span><span>标题</span><span>排序依据</span><span>时长</span></div>
@@ -364,7 +364,7 @@ function trow(t, opt = {}) {
       : opt.sort ? `<span class="muted">disc ${t.disc} · track ${t.track_no || '—'}</span>` : esc(t.album)}</div>
    <div class="du"><span class="dt">${fmt(t.duration)}</span><span class="ops">
      <button class="icobtn ${t.liked ? 'liked' : ''}" title="收藏" onclick="event.stopPropagation();doLike(${t.id})">♥</button>
-     <button class="icobtn" title="加入歌单" onclick="addMenu(${t.id},event)">＋</button>
+     <button class="icobtn" title="加入歌单" onclick="addMenu(${t.id},event)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="13" height="13" style="display:block"><path d="M12 5v14M5 12h14"/></svg></button>
      <button class="icobtn" title="${t.has_lyrics ? '查看歌词' : '在线获取歌词（LRCLIB）'}" onclick="event.stopPropagation();lyricsAction(${t.id},this)">词</button>
      <button class="icobtn" title="隐藏（cue 整轨等长音频，设置 → 已隐藏 可恢复）" onclick="event.stopPropagation();doHide(${t.id})">藏</button>
    </span></div></div>`;
@@ -668,7 +668,7 @@ function vPlaylist() {
     <div class="kicker">歌单</div><h1 style="display:flex;align-items:center;gap:10px">${esc(p.name)}</h1>
     <div class="meta" id="plMeta">加载中…</div>
     <div class="acts">
-      <button class="btn pri" onclick="playPl(${p.id})">▶ 播放全部</button>
+      <button class="btn pri" onclick="playPl(${p.id})">${UI.play} 播放全部</button>
       <button class="btn" onclick="exportM3U(${p.id})"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>导出 M3U8</button>
       <button class="btn" id="btnPlEdit" onclick="togglePlEdit()" ${p.count ? '' : 'disabled'}>${plEditBtnHtml(false)}</button>
     </div></div></div>
@@ -817,7 +817,7 @@ function vFolders() {
       <span class="sub" style="margin-left:8px">${total} 首${subs.length ? ` · ${subs.length} 个子文件夹` : ''}</span>
     </div>
     <span style="flex:1"></span>
-    ${own.length ? '<button class="btn sm pri" onclick="playFolderOwn()">▶ 播放</button>' : ''}
+    ${own.length ? '<button class="btn sm pri" onclick="playFolderOwn()">' + UI.play + ' 播放</button>' : ''}
   </div>
   ${both ? `<div class="q-tabs" style="margin-bottom:14px">
     <div class="q-tab ${tab === 'tracks' ? 'on' : ''}" onclick="setFolderTab('tracks')">歌曲（${own.length}）</div>
@@ -985,14 +985,14 @@ function setSleep(min) {
 }
 
 /* ================= 歌词偏移（每曲独立，localStorage） ================= */
-const lyOffKey = () => 'lyra.lyOff.' + state.curId;
+const lyOffKey = () => 'lyra.lyOff.' + (state.src === 'bili' && state.biliNow?.tid ? 'b' + state.biliNow.tid : state.curId);
 const lyOff = () => parseFloat(localStorage.getItem(lyOffKey()) || '0');
 function renderLyOffBox() {
   const svg = p => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
   lyOffBox.innerHTML = `
     <button onclick="nudgeLyOff(0.25)" title="歌词放慢 0.25 秒">${svg('<path d="m18 17-5-5 5-5"/><path d="m11 17-5-5 5-5"/>')}</button>
     <button onclick="nudgeLyOff(-0.25)" title="歌词加快 0.25 秒">${svg('<path d="m6 17 5-5-5-5"/><path d="m13 17 5-5-5-5"/>')}</button>
-    <button onclick="fetchOneLyrics(state.curId,this)" title="获取歌词">${svg('<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>')}</button>`;
+    <button onclick="${state.src === 'bili' ? 'uiBiliLyricsSearch()' : 'fetchOneLyrics(state.curId,this)'}" title="${state.src === 'bili' ? '搜索歌词' : '获取歌词'}">${svg('<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>')}</button>`;
 }
 function nudgeLyOff(d) {
   // 0.25s 步进：按 1/4 秒取整，避免浮点累加误差（0.25/0.5/0.75…）
@@ -1051,8 +1051,8 @@ function renderSelState() {
     selBar.style.display = 'flex';
     selBar.innerHTML = `<span>已选 <b>${sel.ids.size}</b> 首</span>
       <button class="btn sm" onclick="selLike()">♥ 收藏</button>
-      <button class="btn sm" onclick="selAddMenu(event)">＋ 加入歌单</button>
-      <button class="btn sm" onclick="selClear()">✕ 取消</button>`;
+      <button class="btn sm" onclick="selAddMenu(event)">${UI.plus} 加入歌单</button>
+      <button class="btn sm" onclick="selClear()">${UI.x} 取消</button>`;
   } else {
     selBar.style.display = 'none';
   }
@@ -1291,7 +1291,7 @@ applyTheme();
 function uiNewPlaylist() {
   modal('新建歌单', `<div class="field"><label>歌单名称</label><input id="mName" placeholder="例如：深夜驾驶" onkeydown="if(event.key==='Enter')okNewPl()"></div>
     <label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px;cursor:pointer"><input type="checkbox" id="mIsBili">作为在线歌单（B 站来源，粘贴链接添加内容）</label>`,
-    `<button class="btn" onclick="closeModal();importM3U()">↧ 导入 M3U/M3U8</button>${BILI_ON ? `<button class="btn" onclick="closeModal();uiBiliAdd()">▶ B站链接</button>` : ''}<span style="flex:1"></span><button class="btn" onclick="closeModal()">取消</button><button class="btn pri" onclick="okNewPl()">创建</button>`);
+    `<button class="btn" onclick="closeModal();importM3U()">${UI.down} 导入 M3U/M3U8</button>${BILI_ON ? `<button class="btn" onclick="closeModal();uiBiliAdd()">${UI.play} B站链接</button>` : ''}<span style="flex:1"></span><button class="btn" onclick="closeModal()">取消</button><button class="btn pri" onclick="okNewPl()">创建</button>`);
   setTimeout(() => mName.focus(), 40);
 }
 async function okNewPl() {
@@ -1331,7 +1331,7 @@ async function doDeletePl(id) {
 function addMenu(tid, ev) {
   ev.stopPropagation();
   menuRoot.innerHTML = `<div class="menu">${L.playlists.map(p => `<div class="mi" onclick="doAdd(${p.id},${tid})">${esc(p.name)}<span class="n">${p.count} 首</span></div>`).join('')}
-   <div class="msep"></div><div class="mi" onclick="closeMenu();uiNewPlaylist()">＋ 新建歌单…</div></div>`;
+   <div class="msep"></div><div class="mi" onclick="closeMenu();uiNewPlaylist()">${UI.plus} 新建歌单…</div></div>`;
   menuRoot.style.display = 'block';
   menuRoot.style.left = Math.min(ev.clientX, innerWidth - 220) + 'px';
   menuRoot.style.top = Math.min(ev.clientY, innerHeight - 260) + 'px';
@@ -1371,9 +1371,17 @@ async function fetchOneLyrics(tid, btn) {
     return null;
   }
   if (btn) { btn.disabled = false; btn.textContent = btn.dataset.old || '获取'; }
-  window.__lyrPick = { tid, sel: null, body: null };
-  const groups = r.groups || [];
-  let h = '';
+  window.__lyrPick = { tid, mode: 'local', sel: null, body: null };
+  window.__lyrGroups = r.groups || [];
+  renderLyricsPickerModal(`当前曲目：${esc((r.track || {}).title || '')} — ${esc((r.track || {}).artist || '')} · 点击预览，确认后应用`);
+  return null;
+}
+
+/// 「选择歌词来源」弹窗渲染（本地曲/在线曲共用）：
+/// 候选分组 + 预览区 + 确认应用；点击候选走共享 pickLyrics
+function renderLyricsPickerModal(footerNote) {
+  const groups = window.__lyrGroups || [];
+  let h;
   if (!groups.length) {
     h = '<p class="muted">所有渠道均无候选结果（检查自定义源是否运行 / 网络连通）</p>';
   } else {
@@ -1388,12 +1396,10 @@ async function fetchOneLyrics(tid, btn) {
           </div>`).join('')}</div>` : '<p class="muted" style="margin:0 0 6px">无候选</p>');
     }).join('');
   }
-  h += `<p class="muted" style="font-size:11px;margin-top:8px">当前曲目：${esc((r.track || {}).title || '')} — ${esc((r.track || {}).artist || '')} · 点击预览，确认后应用</p>`;
-  window.__lyrGroups = groups;
+  if (footerNote) h += `<p class="muted" style="font-size:11px;margin-top:8px">${footerNote}</p>`;
   modal('选择歌词来源', h,
     `<button class="btn" onclick="closeModal()">取消</button>
      <button class="btn pri" id="lyrConfirm" disabled onclick="confirmLyrics()">确认应用</button>`, true);
-  return null;
 }
 function pickLyrics(i, src) {
   const g = (window.__lyrGroups || []).find(x => (src === 'lrclib' ? x.src === 'LRCLIB' : x.src !== 'LRCLIB'));
@@ -1435,6 +1441,15 @@ async function confirmLyrics() {
   const btn = document.getElementById('lyrConfirm');
   if (btn) { btn.disabled = true; btn.textContent = '应用中…'; }
   try {
+    // 在线曲：翻译按时间戳合并进 LRC 后存 bili_tracks.lyrics
+    if (pk.mode === 'bili') {
+      const lrc = mergeTrLrc(pk.body.lrc || '', pk.body.translation || '');
+      await invoke('bili_lyrics_save', { tid: pk.tid, lrc });
+      closeModal();
+      toast('歌词已保存', 'ok');
+      if (lyrics.classList.contains('open')) await refreshLyricsView();
+      return;
+    }
     const label = pk.sel.src === 'lrclib' ? 'LRCLIB' : '自定义源';
     const msg = await invoke('lyrics_apply', { trackId: pk.tid, lrc: pk.body.lrc, translation: pk.body.translation || null, srcLabel: label });
     closeModal();
@@ -1523,7 +1538,7 @@ function vEnrich() {
     const selCount = Object.values(e.sel).filter(Boolean).length;
     return `<div class="ecard" ${listening ? 'style="box-shadow:inset 0 0 0 1px var(--accent)"' : ''}>
       <div class="top">
-       <button class="btn sm ${listening ? 'pri' : ''}" style="flex:none" onclick="playEnrichTrack(${e.track_id})" title="播放该曲目，听完再决定">${listening ? '♪ 试听中' : '▶ 试听'}</button>
+       <button class="btn sm ${listening ? 'pri' : ''}" style="flex:none" onclick="playEnrichTrack(${e.track_id})" title="播放该曲目，听完再决定">${listening ? UI.note + ' 试听中' : UI.play + ' 试听'}</button>
        <span class="fn">${esc(e.title)} · ${esc(e.artist)}</span><span class="sp"></span>
        <span class="muted">${pct >= 90 ? '高置信' : pct >= 60 ? '中置信 · 需确认' : '低置信'}</span></div>
       <div class="body">
@@ -2233,7 +2248,7 @@ function vSettings() {
        <span class="t" style="font-family:ui-monospace,monospace;font-size:12px">${esc(r)}</span>
        <button class="btn sm" onclick="doRemoveRoot('${esc(r).replace(/'/g, '&#39;')}',this)">移除</button></div>`).join('')
       : '<div class="empty">尚未配置目录 · 用侧栏「添加音乐目录」</div>'}
-     <button class="btn pri" style="margin-top:12px" onclick="doScan()">＋ 添加音乐目录</button></div>
+     <button class="btn pri" style="margin-top:12px" onclick="doScan()">${UI.plus} 添加音乐目录</button></div>
     <div class="set-card"><h3>音频缓存</h3>
      <p class="desc">首次播放自动缓存到内置盘，再次播放明显提速（外置盘 / 网络盘曲库尤其有效）；超出上限按最久未播清理。</p>
 
@@ -2418,10 +2433,10 @@ function vOnline() {
     <div class="meta" id="biliMeta">加载中…</div>
     <div id="biliSrcBox" class="muted" style="font-size:11px;margin-top:4px"></div>
     <div class="acts">
-      <button class="btn pri" onclick="playBiliPl(${p.id})">▶ 播放全部</button>
-      <button class="btn" onclick="uiBiliAdd(${p.id})">＋ 添加视频/合集</button>
-      <button class="btn" onclick="biliCacheAll(${p.id})" title="缓存全部音频（仅音乐，不含视频画面）">⤓ 缓存全部</button>
-      ${hasSource ? `<button class="btn" onclick="biliSyncNow(${p.id})">⟳ 立即同步</button>
+      <button class="btn pri" onclick="playBiliPl(${p.id})">${UI.play} 播放全部</button>
+      <button class="btn" onclick="uiBiliAdd(${p.id})">${UI.plus} 添加视频/合集</button>
+      <button class="btn" onclick="biliCacheAll(${p.id})" title="缓存全部音频（仅音乐，不含视频画面）">${UI.down} 缓存全部</button>
+      ${hasSource ? `<button class="btn" onclick="biliSyncNow(${p.id})">${UI.refresh} 立即同步</button>
       <button class="btn" onclick="biliToggleSub(${p.id},${p.subscribed ? 'false' : 'true'})" title="${isSeason ? '合集更新时自动追更' : '该视频新增分 P 时自动加入歌单'}">${p.subscribed ? '取消订阅' : '订阅追更'}</button>` : ''}
     </div></div></div>
   <div class="bili-tips">在线歌单曲目不进入专辑、艺术家、曲目库，与本地上传的音乐完全隔离。来源音质上限 192kbps AAC（B 站未登录档位）。</div>
@@ -2485,9 +2500,10 @@ async function loadOnlineView() {
         <div class="ar">${esc(t.upper || '—')}</div>
         <div class="ar" style="color:var(--tx2);font-size:12px">${t.pubdate ? fmtDate(t.pubdate) : '—'}</div>
         <div class="du"><span class="dt">${fmt(t.duration)}</span><span class="ops">
-          <button class="icobtn" title="看视频（MSE 播放，画质随登录态）" onclick="event.stopPropagation();openVideo('${t.bvid}', ${t.id})">视频</button>
-          ${t.cached ? '' : `<button class="icobtn" title="缓存音频（仅音乐，不含视频画面；缓存后断网可播）" onclick="event.stopPropagation();biliCacheTrack(${t.id},this)" class="bili-cache-btn" data-tid="${t.id}">⤓</button>`}
-          <button class="icobtn" title="在当前歌单隐藏（其他歌单不受影响）" onclick="event.stopPropagation();biliHide(${t.id},true)">隐藏</button>
+          <button class="icobtn" title="看视频" onclick="event.stopPropagation();openVideo('${t.bvid}', ${t.id})">${BICO.video}</button>
+          ${t.cached ? '' : `<button class="icobtn bili-cache-btn" title="缓存音频（断网可播）" data-tid="${t.id}" onclick="event.stopPropagation();biliCacheTrack(${t.id},this)">${BICO.download}</button>`}
+          <button class="icobtn" title="在当前歌单隐藏" onclick="event.stopPropagation();biliHide(${t.id},true)">${BICO.hide}</button>
+          <button class="icobtn" title="从歌单移除" onclick="event.stopPropagation();uiBiliRemove(${t.id})">${BICO.trash}</button>
         </span></div></div>`).join('');
   }
   const hb = document.getElementById('biliHiddenBox');
@@ -2508,7 +2524,7 @@ async function loadOnlineView() {
           <div class="ti"><div class="t">${esc(t.title)}</div></div>
           <div class="ar">${esc(t.upper || '—')}</div>
           <div class="ar" style="color:var(--tx2);font-size:12px">${t.pubdate ? fmtDate(t.pubdate) : '—'}</div>
-          <div class="du"><button class="icobtn" title="恢复显示（仅当前歌单）" onclick="biliHide(${t.id},false)">恢复</button></div></div>`).join('')}</div>`;
+          <div class="du"><button class="icobtn" title="恢复显示（仅当前歌单）" onclick="biliHide(${t.id},false)">${BICO.eye}</button></div></div>`).join('')}</div>`;
     }
   }
 }
@@ -2893,7 +2909,7 @@ async function biliCacheTrack(tid, btn) {
   try { await invoke('bili_cache_track', { tid }); }
   catch (e) {
     toast(String(e), 'err');
-    if (btn) { btn.disabled = false; btn.textContent = '⤓'; btn.title = '缓存音频'; }
+    if (btn) { btn.disabled = false; btn.innerHTML = BICO.download; btn.title = '缓存音频'; }
   }
 }
 
@@ -2914,6 +2930,26 @@ async function biliCacheAll(pid) {
   } catch (e) { toast(String(e), 'err'); }
 }
 
+/// 从歌单移除曲目（确认后真删；缓存文件保留）
+function uiBiliRemove(tid, btn) {
+  const t = BILI_DETAIL?.tracks?.find(x => x.id === tid);
+  modal('移除曲目',
+    `<p style="color:var(--tx1);line-height:1.9">从当前歌单移除 <b>「${esc(t ? t.title : '该曲目')}」</b>？<br>
+      <span class="muted">仅从本歌单删除该条目，其他歌单不受影响；已缓存的音频文件保留。</span></p>`,
+    `<span style="flex:1"></span><button class="btn" onclick="closeModal()">取消</button>
+     <button class="btn danger" onclick="doBiliRemove(${tid})">移除</button>`);
+}
+async function doBiliRemove(tid) {
+  try {
+    await invoke('bili_remove_track', { tid });
+    closeModal();
+    toast('已从歌单移除', 'ok');
+    await refresh();
+    if (state.view === 'online') loadOnlineView();
+    else render();
+  } catch (e) { toast(String(e), 'err'); }
+}
+
 async function biliHide(tid, hidden) {
   try {
     await invoke('bili_hide_track', { tid, hidden });
@@ -2931,10 +2967,33 @@ async function playBiliPl(pid) {
 function biliOptimistic(t) {
   if (!t || !t.id) return;
   state.src = 'bili';
-  state.biliNow = { tid: t.id, title: t.title, cover: t.cover, upper: t.upper, bvid: t.bvid, loading: true };
+  state.biliNow = { tid: t.id, title: t.title, cover: t.cover, upper: t.upper, bvid: t.bvid, loading: true, pid: state.biliNow?.pid };
   lastNpId = null;
   syncBar();
 }
+
+/// 通用 UI 图标（stroke 线性风格，12px，按钮内与文字混排）——
+/// 取代 ▶ ＋ ⤓ ⟳ ✦ ✕ 等字符图标，与全局 SVG 风格统一
+const UISVG = (p, w = 12) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="${w}" height="${w}" style="vertical-align:-1.5px;margin-right:3px;flex:none">${p}</svg>`;
+const UI = {
+  play: UISVG('<polygon points="7 4 20 12 7 20 7 4" fill="currentColor" stroke="none"/>'),
+  plus: UISVG('<path d="M12 5v14M5 12h14"/>'),
+  down: UISVG('<path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 21h14"/>'),
+  refresh: UISVG('<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>'),
+  x: UISVG('<path d="M18 6 6 18M6 6l12 12"/>'),
+  spark: UISVG('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/>'),
+  note: UISVG('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'),
+  playOnly: (w) => UISVG('<polygon points="7 4 20 12 7 20 7 4" fill="currentColor" stroke="none"/>', w).replace('style="vertical-align:-1.5px;margin-right:3px;flex:none"', 'style="display:block"'),
+};
+
+/// 在线歌单行内操作图标（stroke 线性风格，13px）
+const BICO = {
+  video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>',
+  download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 21h14"/></svg>',
+  hide: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13"><path d="m2 2 20 20"/><path d="M10.6 5.2A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4.1"/><path d="M6.6 6.6A16.7 16.7 0 0 0 2 12s3.5 7 10 7a10.5 10.5 0 0 0 4.3-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>',
+};
 
 /// 立即把第 idx 行标记为播放中（不等后端事件回流）
 function markBiliRowPlaying(idx) {
@@ -3371,7 +3430,7 @@ function syncBar() {
     const b = document.getElementById('btnVideo');
     if (b) b.hidden = !(state.src === 'bili' && state.biliNow?.bvid);
     const bl = document.getElementById('btnLyrics');
-    if (bl) bl.hidden = state.src === 'bili';
+    if (bl) bl.hidden = false; // 在线曲也支持歌词（手动搜索/粘贴）
     // 官方播放器播放时：播放/暂停与进度拖动交给 B 站页面（禁用底部控制，
     // 否则点了会开播音乐造成叠音）
     const pb = document.getElementById('btnPlay');
@@ -3400,16 +3459,25 @@ function syncBar() {
       npCover.innerHTML = b.cover
         ? `<div class="cover" style="width:56px;height:56px;border-radius:8px;opacity:${b.loading ? .55 : 1}"><img src="${b.cover}" loading="lazy" referrerpolicy="no-referrer"></div>`
         : cover(null, b.title, 56, 8);
-      npTitle.innerHTML = `${esc(b.title)}${b.loading ? ' <span class="muted" style="font-size:11px">⏳ 加载中…</span>' : ''} ${videoOn
+      npTitle.innerHTML = `${esc(b.title)} ${videoOn
         ? '<span class="badge b-video" title="视频播放中">视频</span>'
-        : ' <span class="badge b-online" title="B站在线歌单曲目">B站</span>'}`;
-      npArtist.textContent = videoOn
-        ? (isMse ? '视频播放中 · 进度即视频进度' : '视频播放中 · B 站官方播放器')
-        : `在线歌单${b.upper ? ' · UP：' + b.upper : ''}`;
+        : '<span class="badge b-online" title="B站在线歌单曲目">B站</span>'}${b.loading ? ' <span class="muted" style="font-size:11px"><span class="spin"></span> 加载中…</span>' : ''}`;
+      // 副标题：歌单名可点击跳转（来源歌单由 loaded 事件推送 pid）
+      {
+        const pl = b.pid > 0 ? L.biliPlaylists?.find(x => x.id === b.pid) : null;
+        npArtist.innerHTML = videoOn
+          ? (isMse ? '视频播放中 · 进度即视频进度' : '视频播放中 · B 站官方播放器')
+          : `${pl
+              ? `<span class="np-link" onclick="event.stopPropagation();go('online', ${b.pid})" title="打开歌单">${esc(pl.name)}</span>`
+              : '在线歌单'}${b.upper ? ` · UP：${esc(b.upper)}` : ''}`;
+      }
     } else {
       npCover.innerHTML = t ? cover(t.cover, t.album, 56, 8) : cover(null, '好好听歌', 56, 8);
       npTitle.textContent = t ? t.title : '—';
-      npArtist.textContent = t ? `${fmtArtists(t.artist)} · ${t.album}` : '';
+      // 副标题：艺人（逐个可点开歌手页）· 专辑（点击打开专辑页）
+      npArtist.innerHTML = t
+        ? `${artistsOf(t.artist).slice(0, 2).map(n => `<span class="np-link" onclick="event.stopPropagation();go('artist','${enc(n)}')" title="打开歌手页">${esc(n)}</span>`).join('、')}${artistsOf(t.artist).length > 2 ? ' 等' + artistsOf(t.artist).length + ' 位' : ''} · <span class="np-link" onclick="event.stopPropagation();go('album','${enc(t.album_key)}')" title="打开专辑">${esc(t.album)}</span>`
+        : '';
     }
   }
   tCur.textContent = fmt(state.t); tDur.textContent = fmt(state.dur);
@@ -3602,27 +3670,140 @@ async function toggleLyrics() {
   btnLyrics.classList.toggle('on', lyrics.classList.contains('open'));
   if (lyrics.classList.contains('open')) await refreshLyricsView();
 }
+/* ---- 在线曲歌词（LRCLIB 手动搜索） ---- */
+let BILI_LY_SEARCH = []; // 搜索结果暂存（点击保存用索引引用，避免把 LRC 塞进 onclick）
+
+/// 解析 LRC 文本为 { synced, lines:[{t,l,tr?}] }；无时间戳按纯文本处理。
+/// 双语 LRC（同时间戳相邻双行）自动合并为 {t, l, tr}——与本地 .tr 渲染一致
+function parseLrc(text) {
+  const lines = [];
+  let synced = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const m = raw.match(/^((?:\[[^\]]*\])+)(.*)$/);
+    if (!m) continue;
+    const content = m[2].trim();
+    const tags = [...m[1].matchAll(/\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g)];
+    if (!tags.length) continue; // [ti:] [ar:] 等元信息
+    for (const t of tags) {
+      const sec = parseInt(t[1], 10) * 60 + parseFloat(t[2].replace(':', '.'));
+      if (Number.isFinite(sec)) {
+        lines.push({ t: sec, l: content });
+        synced = true;
+      }
+    }
+  }
+  if (!lines.length) {
+    const plain = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    return { synced: false, lines: plain.map(l => ({ t: 0, l })) };
+  }
+  lines.sort((a, b) => a.t - b.t);
+  const merged = [];
+  for (const ln of lines) {
+    const last = merged[merged.length - 1];
+    if (last && Math.abs(last.t - ln.t) < 0.01 && last.tr == null && ln.l) {
+      last.tr = ln.l;
+    } else {
+      merged.push(ln);
+    }
+  }
+  return { synced, lines: merged };
+}
+
+/// 在线曲歌词搜索（两步式）：
+/// 第一步：关键词输入弹窗（在线曲无元数据，需手动指定）
+/// 第二步：与本地曲完全同款的「选择歌词来源」弹窗（loading → 候选 → 预览 → 确认应用）
+function uiBiliLyricsSearch() {
+  const b = state.biliNow || {};
+  modal('搜索歌词',
+    `<div style="display:flex;gap:8px">
+       <input id="mLyQ" placeholder="歌名 / 歌手关键词" value="${esc(b.title || '')}"
+         style="flex:1;padding:9px 12px;border-radius:8px;border:1px solid var(--line2);background:var(--bg2);color:var(--tx0);font-size:12.5px;outline:none"
+         onkeydown="if(event.key==='Enter')biliLyricsGo()">
+       <button type="button" class="btn pri" onclick="biliLyricsGo()">搜索</button></div>`,
+    `<span style="flex:1"></span><button type="button" class="btn" onclick="closeModal()">取消</button>`);
+  // modal 是同步 innerHTML 渲染，元素立即可用——focus 同步执行。
+  // （此前 setTimeout 60ms 的 focus+select 会在用户快速点击「搜索」时抢走
+  //  按钮焦点、吞掉第一次 click——"要点 2 次才响应"的根因）
+  const el = document.getElementById('mLyQ');
+  if (el) { el.focus(); el.select(); }
+}
+
+/// 第二步：搜索并弹出结果弹窗（复用本地同款：渲染/预览/确认全共享，
+/// 仅数据来源与保存目标不同——由 __lyrPick.mode 区分）
+async function biliLyricsGo() {
+  const q = document.getElementById('mLyQ')?.value.trim(); // 输入框最新值
+  if (!q) { toast('请输入关键词', 'info'); return; } // 不静默：让点击必有反馈
+  closeModal();
+  const tid = state.biliNow?.tid;
+  if (!tid) { toast('当前没有在线曲目在播', 'info'); return; }
+  modal('选择歌词来源', `<div class="lyr-loading"><span class="spin"></span>正在搜索各渠道候选…（自定义源 + LRCLIB，约需数秒）</div>`, '<button class="btn" onclick="closeModal()">取消</button>', true);
+  let r;
+  try {
+    r = await invoke('bili_lyrics_search', { keyword: q, baseUrl: trSrcUrl() || null });
+  } catch (e) {
+    closeModal();
+    toast(String(e), 'err');
+    return;
+  }
+  window.__lyrPick = { tid, mode: 'bili', sel: null, body: null };
+  window.__lyrGroups = r.groups || [];
+  renderLyricsPickerModal(`关键词：${esc(q)} · 点击预览，确认后应用`);
+}
+
+/// 翻译 LRC 按时间戳对齐插入主 LRC（同时间戳相邻双行，parseLrc 会合并为 {t,l,tr}）
+function mergeTrLrc(lrc, trLrc) {
+  if (!trLrc || !trLrc.trim()) return lrc;
+  const trMap = new Map();
+  for (const m of trLrc.matchAll(/\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\](.*)/g)) {
+    const t = parseInt(m[1], 10) * 60 + parseFloat(m[2].replace(':', '.'));
+    const txt = m[3].trim();
+    if (txt) trMap.set(Math.round(t), txt);
+  }
+  if (!trMap.size) return lrc;
+  return lrc.split(/\r?\n/).map(line => {
+    const m = line.match(/^\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/);
+    if (!m) return line;
+    const t = Math.round(parseInt(m[1], 10) * 60 + parseFloat(m[2].replace(':', '.')));
+    const tr = trMap.get(t);
+    return tr ? `${line}\n${m[0]}${tr}` : line;
+  }).join('\n');
+}
+
 async function refreshLyricsView() {
-  if (!state.curId) { lyLines.classList.add('empty-mode'); lyLines.innerHTML = '<div class="ly-empty"><div class="t">未在播放</div></div>'; return; }
-  const doc = await invoke('get_lyrics', { trackId: state.curId, t2s: t2sEnabled() });
+  const isBili = state.src === 'bili' && state.biliNow?.tid;
+  // ---- 数据源（唯一分叉点）：本地=库内歌词，在线=手动搜索保存的 LRC ----
+  let doc, t = {};
+  if (isBili) {
+    const raw = await invoke('bili_lyrics_get', { tid: state.biliNow.tid }).catch(() => '');
+    doc = raw && raw.trim() ? parseLrc(raw) : { synced: false, lines: [] };
+    t = { title: state.biliNow.title, artist: `在线歌单${state.biliNow.upper ? ' · UP：' + state.biliNow.upper : ''}`, album: null, cover: null, _bili: true };
+  } else {
+    if (!state.curId) { lyLines.classList.add('empty-mode'); lyLines.innerHTML = '<div class="ly-empty"><div class="t">未在播放</div></div>'; return; }
+    doc = await invoke('get_lyrics', { trackId: state.curId, t2s: t2sEnabled() });
+    // 预览即同步列表"译"徽标（get_lyrics 命令已按真实判定写库，这里同步前端内存+DOM）
+    syncTrBadge(state.curId, (doc.source || '').includes('双语'));
+    t = trackById(state.curId) || state.curTrack || {};
+  }
   state.lyric = doc;
-  // 预览即同步列表"译"徽标（get_lyrics 命令已按真实判定写库，这里同步前端内存+DOM）
-  syncTrBadge(state.curId, (doc.source || '').includes('双语'));
-  const t = trackById(state.curId) || state.curTrack || {};
+  // ---- 以下渲染完全复用（本地/在线一致） ----
   lyTitle.textContent = t.title || '';
   lyArtist.textContent = [t.album && t.album !== '未命名专辑' ? t.album : null, t.artist].filter(Boolean).join(' · ');
-  vinylCover.innerHTML = t.cover
-    ? `<img src="${convertFileSrc(t.cover)}">`
-    : `<div class="init" style="${cstyle(t.album || t.title)}">${esc((t.album || t.title || '?')[0])}</div>`;
+  vinylCover.innerHTML = t._bili
+    ? (state.biliNow.cover
+        ? `<img src="${state.biliNow.cover}" referrerpolicy="no-referrer">`
+        : `<div class="init" style="${cstyle(t.title || '?')}">${esc((t.title || '?')[0])}</div>`)
+    : (t.cover
+        ? `<img src="${convertFileSrc(t.cover)}">`
+        : `<div class="init" style="${cstyle(t.album || t.title)}">${esc((t.album || t.title || '?')[0])}</div>`);
   // 旋转/唱针随播放状态
   lyrics.classList.toggle('playing', !!state.playing);
-  lyBg.style.cssText = cstyle(t.album || 'Lyra') + ';position:absolute;right:-140px;top:-140px;width:520px;height:520px;border-radius:50%;filter:blur(130px);opacity:.35';
-  // 有歌词、无翻译、已配置自定义翻译源 → 末尾提供获取入口
-  if (doc.lines.length && doc.lines.every(x => !x.tr) && trSrcUrl()) {
+  lyBg.style.cssText = cstyle(t.album || t.title || 'Lyra') + ';position:absolute;right:-140px;top:-140px;width:520px;height:520px;border-radius:50%;filter:blur(130px);opacity:.35';
+  // 有歌词、无翻译、已配置自定义翻译源 → 末尾提供获取入口（本地曲）
+  if (!isBili && doc.lines.length && doc.lines.every(x => !x.tr) && trSrcUrl()) {
     lyLines.insertAdjacentHTML('beforeend',
-      `<div class="ly-line" style="margin-top:30px"><button class="btn" onclick="fetchTranslation(${state.curId},this)">✦ 获取中文翻译（自定义源）</button></div>`);
+      `<div class="ly-line" style="margin-top:30px"><button class="btn" onclick="fetchTranslation(${state.curId},this)">${UI.spark} 获取中文翻译（自定义源）</button></div>`);
   }
-  // 偏移校准：默认折叠，点击 chip 展开
+  // 偏移校准：synced 歌词显示（本地/在线一致；步进按钮第三个按音源分发）
   if (doc.synced && doc.lines.length) {
     renderLyOffBox();
   } else {
@@ -3633,7 +3814,7 @@ async function refreshLyricsView() {
   lyLines.innerHTML = doc.lines.length
     ? doc.lines.map((x, i) => `<div class="ly-line${doc.synced ? '' : ' active'}" id="ll${i}">${esc(x.l) || '&nbsp;'}${x.tr ? `<span class="tr">${esc(x.tr)}</span>` : ''}${doc.synced ? `<span class="ly-seek"><i>${fmt(x.t)}</i><button onclick="event.stopPropagation();seekLyLine(${i})" title="跳到此处播放"><svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg></button></span>` : ''}</div>`).join('')
     : `<div class="ly-empty"><div class="t">暂无歌词</div>
-       <button class="btn" onclick="fetchOneLyrics(${state.curId},this).then(refreshLyricsView)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="margin-right:6px;flex:none"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>获取歌词</button></div>`;
+       <button class="btn" onclick="${isBili ? 'uiBiliLyricsSearch()' : `fetchOneLyrics(${state.curId},this).then(refreshLyricsView)`}"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="margin-right:6px;flex:none"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>${isBili ? '搜索歌词' : '获取歌词'}</button></div>`;
   updateLyricHighlight(true);
 }
 /* 手动滚动状态：滚动后 3s 内不自动跟随，期间高亮行右侧显示时间+跳播按钮 */
@@ -3667,6 +3848,7 @@ lyLines.addEventListener('scroll', () => { if (!lyAutoScrolling) lyUserScroll();
 function seekLyLine(i) {
   const ln = state.lyric && state.lyric.lines[i];
   if (!ln) return;
+  if (state.src === 'bili') { toast('在线播放暂不支持跳转', 'info'); return; }
   invoke('seek', { sec: ln.t });
   lyUserUntil = 0;
   lyLines.classList.remove('user-scrolling');
@@ -3698,9 +3880,9 @@ function updateLyricHighlight(init) {
 
 /* ================= 曲目详情 ================= */
 function openTrackDetail() {
-  // 在线曲无歌词/标签详情：封面点击直接打开视频
+  // 在线曲也走歌词页（已有歌词功能）；视频入口保留在播放条视频按钮与行内「视频」
   if (state.src === 'bili') {
-    if (state.biliNow?.bvid) openVideo(state.biliNow.bvid, state.biliNow.tid);
+    toggleLyrics();
     return;
   }
   const t = trackById(state.curId) || state.curTrack;
@@ -4146,12 +4328,17 @@ async function doRemoveRoot(path, btn) {
     state.t = p.positionMs / 1000;
     state.dur = p.durationMs / 1000;
     syncBar();
+    // 歌词页开着时随进度高亮/滚动（与本地 playback-position 一致）
+    if (lyrics.classList.contains('open')) {
+      lyrics.classList.toggle('playing', !!p.playing);
+      updateLyricHighlight();
+    }
   });
   // 加载即时反馈：切歌/自动推进构造期间（未命中预载时 1-2s 网络）
   // 立即更新播放条目标曲并标 loading——消除"点了没反应"的卡感
   listen('bili-track-loading', e => {
     const { tid, title } = e.payload;
-    state.biliNow = { tid, title: title || '加载中…', cover: state.biliNow?.cover || null, upper: state.biliNow?.upper || null, bvid: null, loading: true };
+    state.biliNow = { tid, title: title || '加载中…', cover: state.biliNow?.cover || null, upper: state.biliNow?.upper || null, bvid: null, loading: true, pid: state.biliNow?.pid };
     lastNpId = null;
     syncBar();
   });
@@ -4160,10 +4347,12 @@ async function doRemoveRoot(path, btn) {
     // 标题/封面从当前详情缓存取（详情页打开时），兜底用事件内标题
     const found = BILI_DETAIL?.tracks?.find(x => x.id === tid);
     state.biliNow = found
-      ? { tid, title: found.title, cover: found.cover, upper: found.upper, bvid: found.bvid, page: found.page }
-      : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null, bvid: null, page: 1 };
+      ? { tid, title: found.title, cover: found.cover, upper: found.upper, bvid: found.bvid, page: found.page, pid: e.payload.pid ?? state.biliNow?.pid }
+      : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null, bvid: null, page: 1, pid: e.payload.pid ?? state.biliNow?.pid };
     lastNpId = null; // 强制重绘播放条
     syncVideoBtn();
+    // 歌词页开着：切歌立即刷新为新曲歌词（与本地曲切歌行为一致）
+    if (lyrics.classList.contains('open')) refreshLyricsView();
     // 视频模式下的切歌联动：MSE 跟随换视频（重装载）；新曲加载后立即静音
     // （防叠音，同时兜底 openVideo 时"加载中的 Pause 被 Play 覆盖"的竞态），
     // 关闭视频后从这首继续播（用户切歌 = 想看/听这首）
@@ -4225,7 +4414,7 @@ async function doRemoveRoot(path, btn) {
       toast(`缓存失败：${error}`, 'err');
       // 列表未重绘时也把按钮恢复为可重试状态
       const btn = document.querySelector(`.bili-cache-btn[data-tid="${tid}"]`);
-      if (btn) { btn.disabled = false; btn.textContent = '⤓'; }
+      if (btn) { btn.disabled = false; btn.innerHTML = BICO.download; }
     }
   });
   listen('enrich-progress', e => {
