@@ -359,7 +359,7 @@ function trow(t, opt = {}) {
      <span class="ply"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></span>
      <span class="num">${opt.no ?? '·'}</span><span class="eq"><i></i><i></i><i></i></span>
    </div>
-   <div class="ti"><div class="t">${esc(t.title)} ${t.source !== 'tag' ? sbadge(t.source) : ''}${t.has_lyrics ? ' <span class="badge b-online b-lyr">词</span>' : ''}${t.has_tr ? '<span class="badge b-tr">译</span>' : ''}${MV_MAP[t.id] ? '<span class="badge b-video b-mv">MV</span>' : ''}</div></div>
+   <div class="ti"><div class="t">${esc(t.title)} ${t.source !== 'tag' ? sbadge(t.source) : ''}${t.has_lyrics ? ' <span class="badge b-online b-lyr">词</span>' : ''}${t.has_tr ? '<span class="badge b-tr">译</span>' : ''}${MV_ENABLED && MV_MAP[t.id] ? '<span class="badge b-video b-mv">MV</span>' : ''}</div></div>
    <div class="ar">${opt.path && t.file_path
       ? `<span title="${esc(t.file_path)}" style="font-family:ui-monospace,monospace;font-size:11px;color:var(--tx2)">${esc(t.file_path.split('/').slice(-2).join('/'))}</span>`
       : opt.sort ? `<span class="muted">disc ${t.disc} · track ${t.track_no || '—'}</span>` : esc(t.album)}</div>
@@ -368,7 +368,7 @@ function trow(t, opt = {}) {
      <button class="icobtn" title="加入歌单" onclick="addMenu(${t.id},event)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="13" height="13" style="display:block"><path d="M12 5v14M5 12h14"/></svg></button>
      <button class="icobtn" title="${t.has_lyrics ? '查看歌词' : '在线获取歌词（LRCLIB）'}" onclick="event.stopPropagation();lyricsAction(${t.id},this)">词</button>
      <button class="icobtn" title="隐藏（cue 整轨等长音频，设置 → 已隐藏 可恢复）" onclick="event.stopPropagation();doHide(${t.id})">藏</button>
-     <button class="icobtn mv-b${MV_MAP[t.id] ? ' on' : ''}" title="${MV_MAP[t.id] ? '单击播放 MV · 长按搜索/换绑/解绑' : '搜索并绑定 B 站 MV'}" onclick="event.stopPropagation()" onpointerdown="event.stopPropagation();mvPressStart(${t.id})" onpointerup="event.stopPropagation();mvPressEnd(${t.id})" onpointerleave="mvPressCancel()" onpointercancel="mvPressCancel()" oncontextmenu="event.preventDefault();event.stopPropagation()">MV</button>
+     ${MV_ENABLED ? `<button class="icobtn mv-b${MV_MAP[t.id] ? ' on' : ''}" title="${MV_MAP[t.id] ? '单击播放 MV · 长按搜索/换绑/解绑' : '搜索并绑定 B 站 MV'}" onclick="event.stopPropagation()" onpointerdown="event.stopPropagation();mvPressStart(${t.id})" onpointerup="event.stopPropagation();mvPressEnd(${t.id})" onpointerleave="mvPressCancel()" onpointercancel="mvPressCancel()" oncontextmenu="event.preventDefault();event.stopPropagation()">MV</button>` : ''}
    </span></div></div>`;
 }
 function vArtists() {
@@ -1682,6 +1682,29 @@ async function toggleBiliEnabled(on) {
     refresh();
   } catch (e) { toast(String(e), 'err'); }
 }
+/// MV 绑定功能总开关：关闭隐藏全部入口（按钮/徽标/播放条图标），数据保留
+let MV_ENABLED = true;
+async function loadMvEnabled() {
+  try {
+    const v = await invoke('get_mv_enabled');
+    const changed = v !== MV_ENABLED;
+    MV_ENABLED = v;
+    if (changed) render(); // 重绘去/回显 MV 按钮与徽标
+  } catch { /* 静默 */ }
+}
+async function toggleMvEnabled(on) {
+  try {
+    await invoke('set_mv_enabled', { on });
+    MV_ENABLED = on;
+    if (!on) {
+      if (MV_OPEN != null && videoOverlay.style.display !== 'none') closeVideo(); // MV 视频开着先关
+      if (MV_SEARCH) { MV_SEARCH = null; closeModal(); } // 搜索弹窗开着先关
+    }
+    toast(on ? 'MV 绑定已开启' : 'MV 绑定已关闭（绑定数据保留）', 'ok');
+    render();
+    syncBar();
+  } catch (e) { toast(String(e), 'err'); }
+}
 // 数据签名：render → rAF → load → render 的闭环靠"无变化不重绘"打断，
 // 否则设置页持续重建 DOM，keepScroll 不断恢复滚动位置——表现为滚动失灵
 let _biliInfoSig = '', _biliHiresSig = '';
@@ -2323,6 +2346,9 @@ function vSettings() {
      <div class="tgl"><div><div class="tt">在线歌单（B 站）</div>
       <div class="td">关闭后隐藏侧栏在线歌单与相关入口、停止在线播放（数据与缓存保留，重新开启即恢复）。订阅追更开关在各个歌单的详情页。</div></div>
       <label class="switch"><input type="checkbox" ${BILI_ON ? 'checked' : ''} onchange="toggleBiliEnabled(this.checked)"><i></i></label></div>
+     <div class="tgl"><div><div class="tt">MV 绑定（B 站视频）</div>
+      <div class="td">本地曲可搜索绑定 B 站 MV（曲目行 MV 按钮/徽标、播放条 MV 图标）。关闭后隐藏全部 MV 入口，绑定数据保留，重新开启即恢复。</div></div>
+      <label class="switch"><input type="checkbox" ${MV_ENABLED ? 'checked' : ''} onchange="toggleMvEnabled(this.checked)"><i></i></label></div>
      ${BILI_ON ? `
      <div style="margin:8px 0 2px 6px;padding-left:16px;border-left:2px solid var(--line2)">
      <div class="tgl"><div><div class="tt">高音质（B 站登录）</div>
@@ -2916,7 +2942,7 @@ function syncVideoBtn() {
 function videoBtnClick() {
   if (videoOverlay.style.display !== 'none') { closeVideo(); return; }
   if (state.src === 'bili' && state.biliNow?.bvid) { openVideo(state.biliNow.bvid, state.biliNow.tid); return; }
-  if (state.src === 'local' && state.curId != null && MV_MAP[state.curId]) mvAction(state.curId);
+  if (MV_ENABLED && state.src === 'local' && state.curId != null && MV_MAP[state.curId]) mvAction(state.curId);
 }
 
 async function biliCacheTrack(tid, btn) {
@@ -3459,6 +3485,7 @@ let MV_OPEN = null;     // MV 视频模式中对应的本地曲 trackId（null=�
 
 /// 渲染后批量同步当前视图曲目的 MV 按钮态 + 标题 MV 徽标（专辑/曲目/歌单统一；无行即跳过）
 async function syncMvButtons() {
+  if (!MV_ENABLED) return; // 功能关闭：不发请求也不显示按钮/徽标
   const rows = document.querySelectorAll('.trk[data-tid]');
   if (!rows.length) return;
   const ids = [...new Set([...rows].map(r => +r.dataset.tid))];
@@ -3504,6 +3531,7 @@ function mvPressCancel() { clearTimeout(MV_PRESS_TIMER); }
 /// MV 按钮单击：已绑定→MV 视频模式（本地上下文不动，播放条仍显示本地曲，
 /// 关视频直接续播本地曲）；未绑定→搜索弹窗
 async function mvAction(tid) {
+  if (!MV_ENABLED) return;
   const t = trackById(tid);
   if (!t) return;
   if (MV_MAP[tid]) {
@@ -3519,6 +3547,7 @@ async function mvAction(tid) {
 
 /// 搜索弹窗：预填「歌手 - 歌名」；已绑定时顶部显示当前绑定 + 解绑
 function mvSearchOpen(t) {
+  if (!MV_ENABLED) return;
   MV_SEARCH = { trackId: t.id, dur: t.duration, results: null };
   const q = [t.artist, t.title].filter(Boolean).join(' ');
   modal(`绑定 MV · ${t.title}`, `
@@ -3629,7 +3658,7 @@ function syncBar() {
   {
     const b = document.getElementById('btnVideo');
     const showBili = state.src === 'bili' && !!state.biliNow?.bvid;
-    const showMv = state.src === 'local' && state.curId != null && !!MV_MAP[state.curId];
+    const showMv = MV_ENABLED && state.src === 'local' && state.curId != null && !!MV_MAP[state.curId];
     if (b) {
       b.hidden = !(showBili || showMv);
       if (showMv && !showBili) {
@@ -4519,6 +4548,7 @@ async function doRemoveRoot(path, btn) {
   await refresh();
   await loadEnrich();
   await loadScanRoots();
+  loadMvEnabled(); // MV 功能开关（首帧前赋值，false 时首绘即无 MV 按钮）
   loadFade();
   loadEq();
   loadSpeed();

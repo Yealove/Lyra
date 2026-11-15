@@ -2029,6 +2029,24 @@ fn set_bili_enabled(app: AppHandle, on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// MV 绑定功能总开关（进程内缓存；关闭=隐藏全部 MV 入口，数据保留）
+static MV_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[tauri::command]
+fn get_mv_enabled() -> bool {
+    MV_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[tauri::command]
+fn set_mv_enabled(app: AppHandle, on: bool) -> Result<(), String> {
+    let mut cfg = read_cfg(&app);
+    cfg["mv_enabled"] = serde_json::json!(on);
+    let p = db::db_path(&app).with_file_name("config.json");
+    std::fs::write(&p, cfg.to_string()).map_err(|e| format!("写入配置失败: {e}"))?;
+    MV_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
 /// 高音质（登录 Cookie）配置：读取
 #[tauri::command]
 fn get_bili_hires(app: AppHandle) -> serde_json::Value {
@@ -2762,9 +2780,12 @@ fn mv_library_gc(conn: &rusqlite::Connection) {
     );
 }
 
-/// MV 搜索（B 站 wbi 搜索接口；绑定弹窗用）
+/// MV 搜索（B 站 wbi 搜索接口；绑定弹窗用；功能关闭时拒绝）
 #[tauri::command]
 async fn mv_search(keyword: String) -> Result<Vec<bili::VideoSearchItem>, String> {
+    if !MV_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("MV 功能已关闭（设置 → 功能开关）".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let mut c = bili::BiliClient::new()?;
         c.search_videos(&keyword)
@@ -4874,6 +4895,7 @@ fn main() {
             let cfg0 = read_cfg(app.handle());
             bili::set_sessdata(cfg0["bili_sessdata"].as_str().unwrap_or(""));
             BILI_ON.store(cfg0["bili_enabled"].as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
+            MV_ON.store(cfg0["mv_enabled"].as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
             // B 站音乐模式独立管线（与本地管线物理隔离；音量跟随主播放器初值）
             let bp = bili_audio::BiliPlayer::new().expect("启动 B 站音频线程失败");
             bp.st.volume.store(
@@ -5315,6 +5337,8 @@ fn main() {
             set_bili_hires,
             get_bili_enabled,
             set_bili_enabled,
+            get_mv_enabled,
+            set_mv_enabled,
             bili_proxy::bili_media_manifest,
             music_pause,
             music_resume,
