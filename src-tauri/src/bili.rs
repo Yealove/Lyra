@@ -505,6 +505,7 @@ impl BiliClient {
                     duration: parse_hms(r["duration"].as_str().unwrap_or("")),
                     cover: r["pic"].as_str().map(|s| s.to_string()),
                     play: r["play"].as_i64().unwrap_or(0),
+                    danmaku: r["danmaku"].as_i64().unwrap_or(0),
                     pubdate: r["pubdate"].as_i64(),
                 });
             }
@@ -538,6 +539,8 @@ pub struct VideoSearchItem {
     pub duration: f64,
     pub cover: Option<String>,
     pub play: i64,
+    /// 弹幕数（响应 danmaku 字段，video_review 为同值冗余；review=评论数）
+    pub danmaku: i64,
     pub pubdate: Option<i64>,
 }
 
@@ -1383,7 +1386,8 @@ mod tests {
         let r = c.search_videos("周杰伦 晴天 MV").unwrap();
         assert!(!r.is_empty(), "搜索结果为空");
         let i = &r[0];
-        println!("首条: {} · {} · {}s · {}", i.title, i.upper, i.duration, i.bvid);
+        println!("首条: {} · {} · {}s · {} · {}播放 · {}弹幕", i.title, i.upper, i.duration, i.bvid, i.play, i.danmaku);
+        assert!(i.danmaku > 0, "弹幕数应大于 0（响应 danmaku 字段）");
     }
 
     #[test]

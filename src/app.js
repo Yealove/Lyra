@@ -3596,7 +3596,7 @@ function mvRow(v, i) {
     ${cover ? `<img src="${esc(cover)}" referrerpolicy="no-referrer" loading="lazy" onerror="this.style.visibility='hidden'">` : '<div class="mv-ph"></div>'}
     <div class="mv-info">
       <div class="mv-t">${esc(v.title)}${near ? ' <span class="badge b-clean">时长吻合</span>' : ''}</div>
-      <div class="mv-a">${esc(v.upper)} · ${fmt(v.duration)}${v.play ? ' · ' + (v.play >= 10000 ? (v.play / 10000).toFixed(1) + '万' : v.play) + '播放' : ''}</div>
+      <div class="mv-a">${esc(v.upper)} · ${fmt(v.duration)}${v.play ? ' · ' + (v.play >= 10000 ? (v.play / 10000).toFixed(1) + '万' : v.play) + '播放' : ''}${v.danmaku ? ' · ' + (v.danmaku >= 10000 ? (v.danmaku / 10000).toFixed(1) + '万' : v.danmaku) + '弹幕' : ''}</div>
     </div>
     <div class="mv-ops">
       <button class="btn" onclick="mvPreview(${i})">预览</button>
