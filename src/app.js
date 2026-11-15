@@ -3483,6 +3483,16 @@ async function mvAction(tid) {
   if (MV_MAP[tid]) {
     try {
       const r = await invoke('mv_resolve', { trackId: tid });
+      // 音源切到 bili（关视频后 MV 音轨继续时 bili-state 才能驱动播放条）；
+      // 乐观显示本地曲信息 + loading（loaded 事件会带回权威数据）
+      state.src = 'bili';
+      state.biliNow = {
+        tid: r.tid, title: t.title, upper: t.artist, cover: null, coverLocal: t.cover,
+        album: t.album, albumKey: t.album_key, mvTitle: MV_MAP[tid].title,
+        bvid: r.bvid, page: 1, pid: -1, mv: true, loading: true,
+      };
+      lastNpId = null;
+      syncBar();
       openVideo(r.bvid, r.tid);
     } catch (e) { toast(String(e), 'err'); }
     return;
@@ -3629,6 +3639,17 @@ function syncBar() {
       // 视频播放中与在线音乐是两种状态：徽标与副标题明确区分
       const videoOn = videoOverlay.style.display !== 'none';
       const isMse = mseVideo.style.display !== 'none';
+      if (b.mv) {
+        // 本地曲 MV：封面走本地路径（convertFileSrc），标题=本地曲名 + MV 徽标
+        npCover.innerHTML = `<div style="opacity:${b.loading ? .55 : 1}">${cover(b.coverLocal, b.title, 56, 8)}</div>`;
+        npTitle.innerHTML = `${esc(b.title)} <span class="badge b-video" title="B 站 MV：${esc(b.mvTitle || b.bvid || '')}">MV</span>${b.loading ? ' <span class="muted" style="font-size:11px"><span class="spin"></span> 加载中…</span>' : ''}`;
+        const albumLink = b.albumKey
+          ? `<span class="np-link" onclick="event.stopPropagation();go('album','${enc(b.albumKey)}')" title="打开专辑">${esc(b.album)}</span>`
+          : esc(b.album || '');
+        npArtist.innerHTML = videoOn
+          ? (isMse ? `MV 视频播放中 · 进度即视频进度` : `MV 视频播放中 · B 站官方播放器`)
+          : `${esc(b.upper || '')} · ${albumLink} · MV 音轨`;
+      } else {
       npCover.innerHTML = b.cover
         ? `<div class="cover" style="width:56px;height:56px;border-radius:8px;opacity:${b.loading ? .55 : 1}"><img src="${b.cover}" loading="lazy" referrerpolicy="no-referrer"></div>`
         : cover(null, b.title, 56, 8);
@@ -3644,6 +3665,7 @@ function syncBar() {
               ? `<span class="np-link" onclick="event.stopPropagation();go('online', ${b.pid})" title="打开歌单">${esc(pl.name)}</span>`
               : '在线歌单'}${b.upper ? ` · UP：${esc(b.upper)}` : ''}`;
       }
+      } // end 非MV（在线歌单曲目）
     } else {
       npCover.innerHTML = t ? cover(t.cover, t.album, 56, 8) : cover(null, '好好听歌', 56, 8);
       npTitle.textContent = t ? t.title : '—';
@@ -4519,9 +4541,20 @@ async function doRemoveRoot(path, btn) {
     const { tid } = e.payload;
     // 标题/封面从当前详情缓存取（详情页打开时），兜底用事件内标题
     const found = BILI_DETAIL?.tracks?.find(x => x.id === tid);
-    state.biliNow = found
-      ? { tid, title: found.title, cover: found.cover, upper: found.upper, bvid: found.bvid, page: found.page, pid: e.payload.pid ?? state.biliNow?.pid }
-      : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null, bvid: null, page: 1, pid: e.payload.pid ?? state.biliNow?.pid };
+    if (e.payload.mvTrack) {
+      // 本地曲 MV：播放条按本地曲信息渲染（coverLocal=本地封面路径走 convertFileSrc），
+      // B 站视频标题存 mvTitle 供徽标悬浮提示
+      const m = e.payload.mvTrack;
+      state.biliNow = {
+        tid, title: m.title, upper: m.artist, cover: null, coverLocal: m.cover,
+        album: m.album, albumKey: m.albumKey, mvTitle: e.payload.title,
+        bvid: e.payload.bvid || null, page: 1, pid: -1, mv: true,
+      };
+    } else {
+      state.biliNow = found
+        ? { tid, title: found.title, cover: found.cover, upper: found.upper, bvid: found.bvid, page: found.page, pid: e.payload.pid ?? state.biliNow?.pid }
+        : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null, bvid: e.payload.bvid || null, page: 1, pid: e.payload.pid ?? state.biliNow?.pid };
+    }
     lastNpId = null; // 强制重绘播放条
     syncVideoBtn();
     // 歌词页开着：切歌立即刷新为新曲歌词（与本地曲切歌行为一致）

@@ -1409,12 +1409,42 @@ fn bili_load_and_play(
     if pending > 0 {
         let _ = bp.tx.send(bili_audio::BiliCmd::Seek(pending));
     }
+    // 事件增强：bvid（前端视频按钮/联动）+ 本地曲 MV 绑定关系（若有）——
+    // MV 库曲不在任何歌单详情里，前端兜底会显示 B 站原始标题（带修复版杂质）；
+    // 带上绑定后播放条按「本地曲信息 + MV 徽标」渲染
+    let (bvid, mv_track) = match rusqlite::Connection::open(db_path) {
+        Ok(c) => {
+            let bv: String = c
+                .query_row("SELECT bvid FROM bili_tracks WHERE id=?1", [tid], |r| r.get(0))
+                .unwrap_or_default();
+            let mvt = c
+                .query_row(
+                    "SELECT t.id, t.title, t.artist, t.album, t.album_key, t.cover
+                     FROM mv_bindings b JOIN tracks t ON t.id=b.track_id
+                     WHERE b.bvid=?1 AND b.cid=(SELECT cid FROM bili_tracks WHERE id=?2)
+                       AND b.status=1",
+                    rusqlite::params![bv, tid],
+                    |r| {
+                        Ok(serde_json::json!({
+                            "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?,
+                            "artist": r.get::<_, String>(2)?, "album": r.get::<_, String>(3)?,
+                            "albumKey": r.get::<_, String>(4)?, "cover": r.get::<_, Option<String>>(5)?,
+                        }))
+                    },
+                )
+                .unwrap_or(serde_json::Value::Null);
+            (bv, mvt)
+        }
+        Err(_) => (String::new(), serde_json::Value::Null),
+    };
     let _ = app.emit(
         "bili-track-loaded",
         serde_json::json!({
             "tid": tid, "title": title, "index": idx,
             // 来源歌单 id：播放条副标题显示歌单名并支持点击跳转
             "pid": bp.cur_pid.load(std::sync::atomic::Ordering::Relaxed),
+            "bvid": bvid,
+            "mvTrack": mv_track,
         }),
     );
     // 链式预载后 3 首（乱序点击也常有命中；命中即零网络切换）
