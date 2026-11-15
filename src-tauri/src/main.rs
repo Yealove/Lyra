@@ -1882,6 +1882,7 @@ async fn bili_play_one(
         .volume
         .store(f32::to_bits(player.volume()), std::sync::atomic::Ordering::Relaxed);
     *bp.queue.lock().unwrap() = vec![tid];
+    bp.cur_pid.store(-1, std::sync::atomic::Ordering::Relaxed); // 单曲无歌单上下文（MV 库曲防残留旧歌单名）
     let db = db::db_path(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let bp = app.state::<BiliPlayer>();
@@ -2650,6 +2651,277 @@ async fn bili_seek(app: AppHandle, ms: u64) -> Result<(), String> {
 #[tauri::command]
 fn bili_set_volume(bp: State<'_, BiliPlayer>, v: f32) {
     let _ = bp.tx.send(bili_audio::BiliCmd::Volume(v));
+}
+
+// ================= 本地曲 MV 绑定（B 站视频 ↔ 本地曲，设计见 docs/在线歌单-B站.md） =================
+
+/// MV 库歌单（kind=1）懒创建：搜索/预览的视频落库成曲，
+/// tid 直通 bili_media_manifest / bs:// 流 / 清晰度切换全链路。
+/// 侧栏列表按 kind=0 过滤，MV 库对用户不可见
+fn mv_library_pid(conn: &rusqlite::Connection) -> Result<i64, String> {
+    if let Ok(pid) =
+        conn.query_row("SELECT id FROM bili_playlists WHERE kind=1", [], |r| r.get::<_, i64>(0))
+    {
+        return Ok(pid);
+    }
+    let now = bili_now();
+    conn.execute(
+        "INSERT INTO bili_playlists(name, kind, created_at, updated_at) VALUES('MV 库', 1, ?1, ?1)",
+        [now],
+    )
+    .map_err(|e| format!("MV 库创建失败: {e}"))?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// 确保 MV 视频在库中有 bili_tracks 行：任意歌单命中直接复用
+/// （合集导入过的视频不重复落库），否则进 MV 库。返回 tid（播放句柄）
+fn mv_ensure_track(
+    conn: &rusqlite::Connection,
+    bvid: &str,
+    cid: i64,
+    title: &str,
+    cover: Option<&str>,
+    duration: f64,
+    upper: Option<&str>,
+) -> Result<i64, String> {
+    if let Ok(tid) = conn.query_row(
+        "SELECT id FROM bili_tracks WHERE bvid=?1 AND cid=?2",
+        rusqlite::params![bvid, cid],
+        |r| r.get(0),
+    ) {
+        return Ok(tid);
+    }
+    let pid = mv_library_pid(conn)?;
+    let pos: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(position),0)+1 FROM bili_tracks WHERE playlist_id=?1",
+            [pid],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    conn.execute(
+        "INSERT INTO bili_tracks(bvid, cid, title, cover, duration, upper, playlist_id, position, added_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        rusqlite::params![bvid, cid, title, cover, duration, upper, pid, pos, bili_now()],
+    )
+    .map_err(|e| format!("MV 落库失败: {e}"))?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// MV 库瘦身：删掉不再被任何绑定引用的 MV 库曲目（预览未绑定的残留）。
+/// 复用合集命中的行不受影响（只在 MV 库范围内清）
+fn mv_library_gc(conn: &rusqlite::Connection) {
+    let _ = conn.execute(
+        "DELETE FROM bili_tracks
+         WHERE playlist_id=(SELECT id FROM bili_playlists WHERE kind=1)
+           AND NOT EXISTS (SELECT 1 FROM mv_bindings b
+                           WHERE b.bvid=bili_tracks.bvid AND b.cid=bili_tracks.cid)",
+        [],
+    );
+}
+
+/// MV 搜索（B 站 wbi 搜索接口；绑定弹窗用）
+#[tauri::command]
+async fn mv_search(keyword: String) -> Result<Vec<bili::VideoSearchItem>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut c = bili::BiliClient::new()?;
+        c.search_videos(&keyword)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 绑定 MV：ensure 落库 + 绑定 UPSERT（每曲一个 MV，换绑覆盖）。
+/// 搜索结果不带 cid/时长精度低 → video API 补权威值（也与合集导入去重）
+#[tauri::command]
+async fn mv_bind(
+    app: AppHandle,
+    track_id: i64,
+    bvid: String,
+    cid: i64,
+    title: String,
+    cover: Option<String>,
+    duration: f64,
+    upper: Option<String>,
+) -> Result<i64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = rusqlite::Connection::open(db::db_path(&app)).map_err(|e| e.to_string())?;
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tracks WHERE id=?1", [track_id], |r| r.get(0))
+            .unwrap_or(0);
+        if n == 0 {
+            return Err("本地曲目不存在".into());
+        }
+        let mut client = bili::BiliClient::new()?;
+        let (cid, title, cover, duration, upper) =
+            mv_meta_or_resolve(&mut client, &bvid, cid, &title, cover.as_deref(), duration, upper.as_deref())?;
+        let tid = mv_ensure_track(&conn, &bvid, cid, &title, cover.as_deref(), duration, upper.as_deref())?;
+        conn.execute(
+            "INSERT INTO mv_bindings(track_id, bvid, cid, match_type, created_at)
+             VALUES(?1,?2,?3,'search',?4)
+             ON CONFLICT(track_id) DO UPDATE SET bvid=?2, cid=?3, status=1, created_at=?4",
+            rusqlite::params![track_id, bvid, cid, bili_now()],
+        )
+        .map_err(|e| e.to_string())?;
+        mv_library_gc(&conn);
+        Ok(tid)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 预览搜索结果：落 MV 库拿 tid 供 openVideo（不写绑定，未绑定的由 GC 回收）
+#[tauri::command]
+async fn mv_ensure(
+    app: AppHandle,
+    bvid: String,
+    cid: i64,
+    title: String,
+    cover: Option<String>,
+    duration: f64,
+    upper: Option<String>,
+) -> Result<i64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = rusqlite::Connection::open(db::db_path(&app)).map_err(|e| e.to_string())?;
+        // 快路径：库里已有该 (bvid,cid)（合集导入过/预览过），免网络
+        if cid > 0 {
+            if let Ok(tid) = conn.query_row(
+                "SELECT id FROM bili_tracks WHERE bvid=?1 AND cid=?2",
+                rusqlite::params![bvid, cid],
+                |r| r.get(0),
+            ) {
+                return Ok(tid);
+            }
+        }
+        let mut client = bili::BiliClient::new()?;
+        let (cid, title, cover, duration, upper) =
+            mv_meta_or_resolve(&mut client, &bvid, cid, &title, cover.as_deref(), duration, upper.as_deref())?;
+        mv_ensure_track(&conn, &bvid, cid, &title, cover.as_deref(), duration, upper.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 搜索结果元数据补全：cid=0（搜索接口不含 cid）→ video API 拿权威 cid/时长/标题
+fn mv_meta_or_resolve(
+    client: &mut bili::BiliClient,
+    bvid: &str,
+    cid: i64,
+    title: &str,
+    cover: Option<&str>,
+    duration: f64,
+    upper: Option<&str>,
+) -> Result<(i64, String, Option<String>, f64, Option<String>), String> {
+    if cid > 0 {
+        return Ok((
+            cid,
+            title.to_string(),
+            cover.map(|s| s.to_string()),
+            duration,
+            upper.map(|s| s.to_string()),
+        ));
+    }
+    let (_, pages) = client.video_pages(bvid)?;
+    let a = pages.first().ok_or("视频已失效")?;
+    Ok((a.cid, a.title.clone(), a.cover.clone(), a.duration, a.upper.clone()))
+}
+
+/// 解绑（tracks 行删除由 FK 级联；此处处理用户主动解绑）
+#[tauri::command]
+fn mv_unbind(db: State<'_, Mutex<Db>>, track_id: i64) {
+    let conn = &db.lock().unwrap().0;
+    let _ = conn.execute("DELETE FROM mv_bindings WHERE track_id=?1", [track_id]);
+    mv_library_gc(conn);
+}
+
+/// 批量查绑定（视图渲染后同步曲目行 MV 按钮态；分块防 SQLite 参数上限）
+#[tauri::command]
+fn mv_bindings_for(db: State<'_, Mutex<Db>>, track_ids: Vec<i64>) -> serde_json::Value {
+    let conn = &db.lock().unwrap().0;
+    let mut map = serde_json::Map::new();
+    for chunk in track_ids.chunks(500) {
+        let qs = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT b.track_id, b.bvid, b.cid, t.title, t.cover, t.upper
+             FROM mv_bindings b
+             LEFT JOIN bili_tracks t ON t.bvid=b.bvid AND t.cid=b.cid
+             WHERE b.track_id IN ({qs}) AND b.status=1"
+        );
+        let params: Vec<&dyn rusqlite::ToSql> =
+            chunk.iter().map(|i| i as &dyn rusqlite::ToSql).collect();
+        let Ok(mut stmt) = conn.prepare(&sql) else { continue };
+        let Ok(rows) = stmt.query_map(params.as_slice(), |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+            ))
+        }) else {
+            continue;
+        };
+        for (tid, bvid, cid, title, cover, upper) in rows.flatten() {
+            map.insert(
+                tid.to_string(),
+                serde_json::json!({ "bvid": bvid, "cid": cid, "title": title, "cover": cover, "upper": upper }),
+            );
+        }
+    }
+    serde_json::Value::Object(map)
+}
+
+/// 播放/预览解析：绑定 → tid。库行被清理时走 video API 回填 MV 库（慢路径）
+#[tauri::command]
+async fn mv_resolve(app: AppHandle, db: State<'_, Mutex<Db>>, track_id: i64) -> Result<serde_json::Value, String> {
+    let bind: Option<(String, i64)> = {
+        let conn = &db.lock().unwrap().0;
+        conn.query_row(
+            "SELECT bvid, cid FROM mv_bindings WHERE track_id=?1 AND status=1",
+            [track_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()
+    };
+    let Some((bvid, cid)) = bind else {
+        return Err("未绑定 MV".into());
+    };
+    // 快路径：库行存在，tid 直取
+    {
+        let conn = &db.lock().unwrap().0;
+        if let Ok(tid) = conn.query_row(
+            "SELECT id FROM bili_tracks WHERE bvid=?1 AND cid=?2",
+            rusqlite::params![bvid, cid],
+            |r| r.get::<_, i64>(0),
+        ) {
+            return Ok(serde_json::json!({ "tid": tid, "bvid": bvid }));
+        }
+    }
+    // 慢路径：MV 库行被清 → video API 拉元数据回填（绑定 cid 恒为真实值——
+    // bind 时已补全；按 cid 精确找分 P，视频被 UP 重排时兜底 P1）
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut c = bili::BiliClient::new()?;
+        let (_, pages) = c.video_pages(&bvid)?;
+        let a = pages
+            .iter()
+            .find(|p| p.cid == cid)
+            .or_else(|| pages.first())
+            .ok_or("视频已失效")?;
+        let conn = rusqlite::Connection::open(db::db_path(&app)).map_err(|e| e.to_string())?;
+        let tid = mv_ensure_track(
+            &conn,
+            &bvid,
+            cid,
+            &a.title,
+            a.cover.as_deref(),
+            a.duration,
+            a.upper.as_deref(),
+        )?;
+        Ok(serde_json::json!({ "tid": tid, "bvid": bvid }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ================= 自动备份（操作级快照，最多保留 10 份） =================
@@ -5002,6 +5274,12 @@ fn main() {
             get_bili_enabled,
             set_bili_enabled,
             bili_proxy::bili_media_manifest,
+            mv_search,
+            mv_bind,
+            mv_ensure,
+            mv_unbind,
+            mv_bindings_for,
+            mv_resolve,
             bili_stop,
             bili_next,
             bili_prev,

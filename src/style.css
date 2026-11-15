@@ -680,7 +680,7 @@ body.light #vinylDisc{box-shadow:0 18px 60px var(--shadow), inset 0 0 0 1px rgba
 /* ================= 视频模式覆盖层（B站官方外链播放器） =================
    与歌词页同布局：底部留出 92px 播放条——看视频时可直接切歌/拖进度 */
 #videoOverlay {
-  position: fixed; inset: 0 0 92px 0; z-index: 70;
+  position: fixed; inset: 0 0 92px 0; z-index: 105; /* 高于 modal(100)：MV 弹窗内预览时视频盖弹窗，关视频回弹窗继续选；低于 menu(110)/toast(120) */
   background: rgba(0, 0, 0, .84);
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
   backdrop-filter: blur(8px);
@@ -771,3 +771,16 @@ body.light #vinylDisc{box-shadow:0 18px 60px var(--shadow), inset 0 0 0 1px rgba
 /* 禁用态播放按钮（官方播放器模式下控制权在 B 站页面） */
 .pbtn:disabled { opacity: .3; cursor: not-allowed; }/* 播放条副标题可点击项（歌单/专辑/歌手） */
 .np-link { cursor: pointer; }
+
+/* ================= 本地曲 MV 绑定 ================= */
+/* 行尾 MV 按钮：默认弱化，已绑定高亮 */
+.icobtn.mv-b { font-size: 10px; font-weight: 700; letter-spacing: .3px; opacity: .55; }
+.icobtn.mv-b.on { opacity: 1; color: #ff9a6c; }
+/* 搜索结果行 */
+.mv-row { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: 10px; }
+.mv-row:hover { background: var(--bg2); }
+.mv-row > img, .mv-row > .mv-ph { width: 84px; height: 52px; border-radius: 7px; object-fit: cover; flex: none; background: var(--bg2); }
+.mv-info { flex: 1; min-width: 0; }
+.mv-t { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mv-a { font-size: 11.5px; color: var(--tx2); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mv-ops { display: flex; gap: 6px; flex: none; }

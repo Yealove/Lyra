@@ -146,7 +146,7 @@ impl BiliClient {
                 .map_err(|e| format!("响应解析失败: {e}"))?;
             match v["code"].as_i64().unwrap_or(-1) {
                 0 => return Ok(v["data"].clone()),
-                -352 if attempt < 2 => {
+                -352 | -412 if attempt < 2 => {
                     self.refresh()?;
                     continue;
                 }
@@ -469,6 +469,48 @@ impl BiliClient {
         }
         Ok((cid, urls, size))
     }
+
+    /// 视频搜索（wbi/search/type，search_type=video）——本地曲 MV 绑定弹窗用。
+    /// 需 WBI 签名（card API 同源风控的"后手"补齐）；标题含 <em> 高亮标签剥除；
+    /// duration 为 "m:ss" 文本需折算秒
+    pub fn search_videos(&mut self, keyword: &str) -> Result<Vec<VideoSearchItem>, String> {
+        let mixin = wbi_key(self)?;
+        let qs = wbi_signed_query(
+            &[
+                ("search_type".into(), "video".into()),
+                ("keyword".into(), keyword.to_string()),
+                ("page".into(), "1".into()),
+            ],
+            &mixin,
+        );
+        let data = match self.get_json(&format!("{API}/x/web-interface/wbi/search/type?{qs}")) {
+            Ok(d) => d,
+            Err(e) if e.contains("-101") => {
+                // 搜索接口要求登录态（2024 起）——引导配置 SESSDATA
+                return Err("B 站搜索需要登录态：设置 → 在线歌单 → 配置 SESSDATA 后重试".into());
+            }
+            Err(e) => return Err(e),
+        };
+        let mut out = Vec::new();
+        if let Some(arr) = data["result"].as_array() {
+            for r in arr {
+                let bvid = r["bvid"].as_str().unwrap_or("");
+                if bvid.is_empty() {
+                    continue;
+                }
+                out.push(VideoSearchItem {
+                    bvid: bvid.to_string(),
+                    title: strip_em(r["title"].as_str().unwrap_or("")),
+                    upper: r["author"].as_str().unwrap_or("").to_string(),
+                    duration: parse_hms(r["duration"].as_str().unwrap_or("")),
+                    cover: r["pic"].as_str().map(|s| s.to_string()),
+                    play: r["play"].as_i64().unwrap_or(0),
+                    pubdate: r["pubdate"].as_i64(),
+                });
+            }
+        }
+        Ok(out)
+    }
 }
 
 fn archive_from_json(a: &serde_json::Value) -> Option<Archive> {
@@ -482,6 +524,124 @@ fn archive_from_json(a: &serde_json::Value) -> Option<Archive> {
         pubdate: a["pubdate"].as_i64(),
         page: 1,
     })
+}
+
+// ================= WBI 签名 + 视频搜索辅助 =================
+
+/// 搜索结果项（search/type 接口 video 类型，MV 绑定弹窗渲染用）
+#[derive(Serialize, Clone, Debug)]
+pub struct VideoSearchItem {
+    pub bvid: String,
+    pub title: String,
+    pub upper: String,
+    /// 秒
+    pub duration: f64,
+    pub cover: Option<String>,
+    pub play: i64,
+    pub pubdate: Option<i64>,
+}
+
+/// WBI mixin key 进程内缓存（nav 接口取 img/sub key；有效期长不设过期）
+static WBI_KEY: Mutex<Option<String>> = Mutex::new(None);
+
+/// 64 位混淆重排表（bilibili-API-collect wbi 章节，前 32 位为 mixin key）
+const WBI_TAB: [usize; 64] = [
+    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42,
+    19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60,
+    51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+];
+
+/// img_key + sub_key 经重排表取前 32 字符 = 签名用 mixin key
+pub fn wbi_mixin_key(img_key: &str, sub_key: &str) -> String {
+    let raw: Vec<u8> = img_key.bytes().chain(sub_key.bytes()).collect();
+    WBI_TAB
+        .iter()
+        .filter_map(|&i| raw.get(i))
+        .map(|&b| b as char)
+        .take(32)
+        .collect()
+}
+
+/// 取 wbi key（缓存 → nav 接口）。签名错误的风控码返回时清缓存重取
+fn wbi_key(cli: &mut BiliClient) -> Result<String, String> {
+    if let Some(k) = WBI_KEY.lock().unwrap().clone() {
+        return Ok(k);
+    }
+    let data = cli.get_json(&format!("{API}/x/web-interface/nav"))?;
+    let img = url_key_part(data["wbi_img"]["img_url"].as_str().unwrap_or(""));
+    let sub = url_key_part(data["wbi_img"]["sub_url"].as_str().unwrap_or(""));
+    if img.is_empty() || sub.is_empty() {
+        return Err("nav 未返回 wbi key".into());
+    }
+    let k = wbi_mixin_key(&img, &sub);
+    *WBI_KEY.lock().unwrap() = Some(k.clone());
+    Ok(k)
+}
+
+/// URL 末段文件名去扩展（wbi img/sub key 提取）
+fn url_key_part(u: &str) -> String {
+    u.rsplit('/')
+        .next()
+        .unwrap_or("")
+        .split_once('.')
+        .map(|(s, _)| s.to_string())
+        .unwrap_or_default()
+}
+
+/// WBI 参数签名：+wts → key 排序 → 值过滤 !'()* → urlencode → md5(qs+mixin)。
+/// 返回完整 query（含 w_rid/wts），直接拼 URL
+fn wbi_signed_query(params: &[(String, String)], mixin: &str) -> String {
+    use md5::{Digest, Md5};
+    let wts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut ps: Vec<(String, String)> = params.to_vec();
+    ps.push(("wts".into(), wts.to_string()));
+    ps.sort_by(|a, b| a.0.cmp(&b.0));
+    let clean = |v: &str| -> String {
+        v.chars().filter(|c| !"!'()*".contains(*c)).collect()
+    };
+    let qs: String = ps
+        .iter()
+        .map(|(k, v)| format!("{}={}", urlencode(&clean(k)), urlencode(&clean(v))))
+        .collect::<Vec<_>>()
+        .join("&");
+    let mut h = Md5::new();
+    h.update(qs.as_bytes());
+    h.update(mixin.as_bytes());
+    let w_rid = format!("{:x}", h.finalize());
+    format!("{qs}&w_rid={w_rid}")
+}
+
+/// percent-encode（RFC3986 非保留字符直通；搜索关键词与签名共用）
+pub fn urlencode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// 剥除搜索接口标题里的 <em class="keyword"> 高亮标签
+pub fn strip_em(s: &str) -> String {
+    s.replace("<em class=\"keyword\">", "")
+        .replace("</em>", "")
+}
+
+/// "m:ss" / "h:mm:ss" → 秒（搜索接口 duration 为文本格式）
+pub fn parse_hms(s: &str) -> f64 {
+    let parts: Vec<f64> = s.split(':').filter_map(|p| p.parse().ok()).collect();
+    match parts.len() {
+        2 => parts[0] * 60.0 + parts[1],
+        3 => parts[0] * 3600.0 + parts[1] * 60.0 + parts[2],
+        _ => 0.0,
+    }
 }
 
 // ================= 输入解析 =================
@@ -598,6 +758,7 @@ pub fn list_playlists(conn: &Connection) -> Vec<BiliPlaylist> {
         "SELECT p.id, p.name, p.cover, p.season_id, p.src_bvid, p.subscribed, p.has_new, COUNT(t.id)
          FROM bili_playlists p
          LEFT JOIN bili_tracks t ON t.playlist_id=p.id AND t.hidden=0
+         WHERE p.kind=0
          GROUP BY p.id ORDER BY p.created_at",
     )
     .and_then(|mut s| {
@@ -1175,6 +1336,55 @@ pub fn download_track(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WBI mixin key 派生（向量以真实 API 端到端验证为准——real_wbi_search
+    /// 通过即签名正确；文档记忆向量末 4 位曾记错，勿再按 "...ba8" 改回）
+    #[test]
+    fn wbi_mixin_key_known_vector() {
+        let k = wbi_mixin_key(
+            "7cd084941338484aae1ad9425b84077c",
+            "4932caff0ff746eab6f01bf08b70ac45",
+        );
+        assert_eq!(k, "ea1db124af3c7062474693fa704f4ff8");
+    }
+
+    /// 搜索接口辅助：标题高亮剥除 / 时长文本折算 / urlencode
+    #[test]
+    fn search_helpers() {
+        assert_eq!(
+            strip_em(r#"<em class="keyword">周杰伦</em> 晴天 MV"#),
+            "周杰伦 晴天 MV"
+        );
+        assert_eq!(parse_hms("4:29"), 269.0);
+        assert_eq!(parse_hms("1:02:03"), 3723.0);
+        assert_eq!(parse_hms(""), 0.0);
+        assert_eq!(urlencode("晴天 MV"), "%E6%99%B4%E5%A4%A9%20MV");
+        // 签名过滤字符（!'()*）
+        assert_eq!(
+            urlencode(&"a!b'c".chars().filter(|c| !"!'()*".contains(*c)).collect::<String>()),
+            "abc"
+        );
+    }
+
+    /// 真实 WBI 搜索端到端（验证签名表/算法；w_rid 错误会 -403；
+    /// 搜索接口需登录态——从应用 config.json 加载 SESSDATA）
+    /// cargo test real_wbi_search -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_wbi_search() {
+        let cfg = std::path::PathBuf::from(env!("HOME"))
+            .join("Library/Application Support/com.lyra.player/config.json");
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&cfg).unwrap_or_default()) {
+            if let Some(sd) = v["bili_sessdata"].as_str() {
+                set_sessdata(sd);
+            }
+        }
+        let mut c = BiliClient::new().unwrap();
+        let r = c.search_videos("周杰伦 晴天 MV").unwrap();
+        assert!(!r.is_empty(), "搜索结果为空");
+        let i = &r[0];
+        println!("首条: {} · {} · {}s · {}", i.title, i.upper, i.duration, i.bvid);
+    }
 
     #[test]
     fn parses_season_url() {

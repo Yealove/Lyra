@@ -179,6 +179,7 @@ function render() {
   // 否则改任何设置项（缓存开关等触发 render）都会跳回顶部
   const keepScroll = state.view === 'settings' ? (document.getElementById('setBody')?.scrollTop ?? null) : null;
   view.innerHTML = map[state.view]();
+  syncMvButtons(); // 曲目行 MV 按钮态（视图含 .trk 时才发请求）
   // 设置页分栏布局：main-inner 撑满高度供左菜单固定 / 右内容区独立滚动
   document.querySelector('.main-inner').classList.toggle('settings-mode', state.view === 'settings');
   if (state.view === 'settings') {
@@ -367,6 +368,7 @@ function trow(t, opt = {}) {
      <button class="icobtn" title="加入歌单" onclick="addMenu(${t.id},event)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="13" height="13" style="display:block"><path d="M12 5v14M5 12h14"/></svg></button>
      <button class="icobtn" title="${t.has_lyrics ? '查看歌词' : '在线获取歌词（LRCLIB）'}" onclick="event.stopPropagation();lyricsAction(${t.id},this)">词</button>
      <button class="icobtn" title="隐藏（cue 整轨等长音频，设置 → 已隐藏 可恢复）" onclick="event.stopPropagation();doHide(${t.id})">藏</button>
+     <button class="icobtn mv-b${MV_MAP[t.id] ? ' on' : ''}" title="${MV_MAP[t.id] ? '播放 MV（' + (MV_MAP[t.id].title || '') + '）' : '搜索并绑定 B 站 MV'}" onclick="event.stopPropagation();mvAction(${t.id})">MV</button>
    </span></div></div>`;
 }
 function vArtists() {
@@ -3422,6 +3424,143 @@ function updateNowRows() {
   if (state.curId != null) {
     view.querySelectorAll(`.trk[data-tid="${state.curId}"]`).forEach(r => r.classList.add('playing'));
   }
+}
+
+/* ================= 本地曲 MV 绑定（B 站视频 ↔ 本地曲） =================
+   曲目行「MV」按钮：已绑定→解析 tid 走现有视频模式（MSE/官方窗口）；
+   未绑定→弹窗搜索（wbi 签名接口）→预览→绑定。绑定身份 (bvid,cid)。 */
+let MV_MAP = {};        // trackId -> {bvid,cid,title,cover,upper}
+let MV_SEARCH = null;   // 弹窗态 {trackId,dur,results}
+
+/// 渲染后批量同步当前视图曲目的 MV 按钮态（专辑/曲目/歌单统一；无行即跳过）
+async function syncMvButtons() {
+  const rows = document.querySelectorAll('.trk[data-tid]');
+  if (!rows.length) return;
+  const ids = [...new Set([...rows].map(r => +r.dataset.tid))];
+  try {
+    Object.assign(MV_MAP, await invoke('mv_bindings_for', { trackIds: ids }));
+  } catch { return; }
+  rows.forEach(r => {
+    const b = r.querySelector('.mv-b');
+    if (b) b.classList.toggle('on', !!MV_MAP[r.dataset.tid]);
+  });
+}
+
+/// MV 按钮入口：已绑定播放（视频模式）；未绑定开搜索弹窗
+async function mvAction(tid) {
+  const t = trackById(tid);
+  if (!t) return;
+  if (MV_MAP[tid]) {
+    try {
+      const r = await invoke('mv_resolve', { trackId: tid });
+      openVideo(r.bvid, r.tid);
+    } catch (e) { toast(String(e), 'err'); }
+    return;
+  }
+  mvSearchOpen(t);
+}
+
+/// 搜索弹窗：预填「歌手 - 歌名」；已绑定时顶部显示当前绑定 + 解绑
+function mvSearchOpen(t) {
+  MV_SEARCH = { trackId: t.id, dur: t.duration, results: null };
+  const q = [t.artist, t.title].filter(Boolean).join(' ');
+  modal(`绑定 MV · ${t.title}`, `
+    <div style="display:flex;gap:8px;margin-bottom:12px">
+      <input id="mvQ" value="${esc(q)}" placeholder="关键词（歌名 / 歌手 - 歌名 / +MV）" style="flex:1;padding:9px 12px;border-radius:9px;border:1px solid var(--line2);background:var(--bg2);color:var(--tx1);outline:none;font-size:13px"
+        onkeydown="if(event.key==='Enter'){event.preventDefault();mvSearchGo()}">
+      <button class="btn" onclick="mvSearchGo()">搜索</button>
+    </div>
+    <div id="mvCur"></div>
+    <div id="mvList" style="max-height:46vh;overflow:auto"><div class="muted" style="padding:22px 0;text-align:center;font-size:13px">回车或点搜索 · 结果可先预览再绑定<br>时长与本地曲吻合的会标「时长吻合」</div></div>
+  `, `<button class="btn" onclick="closeModal()">关闭</button>`);
+  mvCurRender();
+  setTimeout(() => { const i = document.getElementById('mvQ'); if (i) { i.focus(); i.select(); } }, 60);
+}
+
+async function mvSearchGo() {
+  const q = document.getElementById('mvQ')?.value?.trim();
+  const el = document.getElementById('mvList');
+  if (!q || !el || !MV_SEARCH) return;
+  el.innerHTML = '<div style="padding:26px;text-align:center"><span class="spin"></span></div>';
+  try {
+    const r = await invoke('mv_search', { keyword: q });
+    if (!MV_SEARCH || !document.getElementById('mvList')) return; // 弹窗已关
+    MV_SEARCH.results = r;
+    el.innerHTML = r.length
+      ? r.map((v, i) => mvRow(v, i)).join('')
+      : '<div class="muted" style="padding:22px 0;text-align:center">没有结果，试试更短的关键词</div>';
+  } catch (e) {
+    if (document.getElementById('mvList'))
+      document.getElementById('mvList').innerHTML = `<div class="muted" style="padding:22px 0;text-align:center">${esc(String(e))}</div>`;
+  }
+}
+
+/// 搜索结果行：封面 + 标题/UP/时长 + 预览/绑定
+function mvRow(v, i) {
+  const near = MV_SEARCH.dur && v.duration && Math.abs(v.duration - MV_SEARCH.dur) <= 3;
+  const bound = MV_MAP[MV_SEARCH.trackId]?.bvid === v.bvid;
+  const cover = v.cover ? (v.cover.startsWith('//') ? 'https:' + v.cover : v.cover) : '';
+  return `<div class="mv-row">
+    ${cover ? `<img src="${esc(cover)}" loading="lazy" onerror="this.style.visibility='hidden'">` : '<div class="mv-ph"></div>'}
+    <div class="mv-info">
+      <div class="mv-t">${esc(v.title)}${near ? ' <span class="badge b-clean">时长吻合</span>' : ''}</div>
+      <div class="mv-a">${esc(v.upper)} · ${fmt(v.duration)}${v.play ? ' · ' + (v.play >= 10000 ? (v.play / 10000).toFixed(1) + '万' : v.play) + '播放' : ''}</div>
+    </div>
+    <div class="mv-ops">
+      <button class="btn" onclick="mvPreview(${i})">预览</button>
+      <button class="btn pri" onclick="mvBind(${i})">${bound ? '换绑' : '绑定'}</button>
+    </div>
+  </div>`;
+}
+
+/// 预览：落 MV 库拿 tid（不写绑定）→ 现有视频模式播放；关视频回弹窗继续选
+async function mvPreview(i) {
+  const v = MV_SEARCH?.results?.[i];
+  if (!v) return;
+  try {
+    const tid = await invoke('mv_ensure', {
+      bvid: v.bvid, cid: 0, title: v.title,
+      cover: v.cover || null, duration: v.duration, upper: v.upper,
+    });
+    openVideo(v.bvid, tid);
+  } catch (e) { toast(String(e), 'err'); }
+}
+
+async function mvBind(i) {
+  const v = MV_SEARCH?.results?.[i];
+  if (!v) return;
+  const trackId = MV_SEARCH.trackId;
+  try {
+    await invoke('mv_bind', {
+      trackId, bvid: v.bvid, cid: 0, title: v.title,
+      cover: v.cover || null, duration: v.duration, upper: v.upper,
+    });
+    MV_MAP[trackId] = { bvid: v.bvid, cid: 0, title: v.title, cover: v.cover, upper: v.upper };
+    document.querySelectorAll(`.trk[data-tid="${trackId}"] .mv-b`).forEach(b => b.classList.add('on'));
+    toast('MV 已绑定', 'ok');
+    mvCurRender();
+  } catch (e) { toast(String(e), 'err'); }
+}
+
+async function mvUnbind() {
+  const trackId = MV_SEARCH.trackId;
+  try {
+    await invoke('mv_unbind', { trackId });
+    delete MV_MAP[trackId];
+    document.querySelectorAll(`.trk[data-tid="${trackId}"] .mv-b`).forEach(b => b.classList.remove('on'));
+    toast('已解绑', 'info');
+    mvCurRender();
+  } catch (e) { toast(String(e), 'err'); }
+}
+
+/// 弹窗内当前绑定条（换绑场景：先展示已绑的，可解绑）
+function mvCurRender() {
+  const el = document.getElementById('mvCur');
+  if (!el || !MV_SEARCH) return;
+  const b = MV_MAP[MV_SEARCH.trackId];
+  el.innerHTML = b ? `<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;padding:10px 12px;background:var(--bg2);border-radius:10px;font-size:13px">
+    <span class="badge b-video">已绑</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.title || b.bvid)}</span>
+    <button class="btn" onclick="mvUnbind()">解绑</button></div>` : '';
 }
 function syncBar() {
   // 视频按钮显隐统一在此同步（取代散落调用点，任何音源/状态变化必然一致）：

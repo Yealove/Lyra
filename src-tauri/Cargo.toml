@@ -31,6 +31,8 @@ filetime = "0.2"
 rand = "0.8"
 # 高质量 sinc 重采样（替代 rodio 线性插值，Hi-Res/变速场景保真）
 rubato = "0.16"
+# WBI 签名（B 站搜索接口前置：img/sub key 混淆 → md5 → w_rid）
+md-5 = "0.10"
 
 [dev-dependencies]
 # 诊断用：直接操作 symphonia 验证 seek 落点（正常构建不含）

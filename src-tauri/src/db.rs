@@ -204,10 +204,30 @@ const MIGRATIONS: &[Migration] = &[
     // 在线曲歌词（用户手动搜索/粘贴，LRC 文本）
     (9, "在线曲支持歌词",
      "ALTER TABLE bili_tracks ADD COLUMN lyrics TEXT;"),
+    // 本地曲 MV 绑定：B 站 MV 一对一绑定本地曲（播放走视频模式）。
+    // 稳定身份 = (bvid,cid)——MV 库行可增删重建，绑定不悬空；
+    // UNIQUE(track_id)：每曲一个 MV，换绑走 UPSERT。
+    // bili_playlists.kind：0=音乐歌单 1=MV 库（搜索绑定落库成曲，
+    // tid 直通 bili_media_manifest / bs:// 流全链路，侧栏列表排除）
+    (10, "MV 绑定表 + 歌单 kind 列",
+     "CREATE TABLE IF NOT EXISTS mv_bindings(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        bvid TEXT NOT NULL,
+        cid INTEGER NOT NULL DEFAULT 0,
+        source_pid INTEGER,
+        confidence REAL NOT NULL DEFAULT 1.0,
+        match_type TEXT NOT NULL DEFAULT 'manual',
+        status INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        UNIQUE(track_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_mv_bindings_track ON mv_bindings(track_id);
+      ALTER TABLE bili_playlists ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;"),
 ];
 
 /// 当前程序支持的库结构版本（有迁移条目时 = 末条版本号）
-const DB_VERSION: i64 = 9;
+const DB_VERSION: i64 = 10;
 
 fn run_migrations(conn: &Connection, db_path: Option<&PathBuf>) -> Result<(), String> {
     run_migrations_with(conn, db_path.map(|p| p as &std::path::Path), MIGRATIONS, DB_VERSION)
@@ -653,6 +673,7 @@ CREATE TABLE IF NOT EXISTS bili_playlists(
   subscribed INTEGER NOT NULL DEFAULT 0,
   last_synced_at INTEGER NOT NULL DEFAULT 0,
   has_new INTEGER NOT NULL DEFAULT 0,
+  kind INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -675,6 +696,19 @@ CREATE TABLE IF NOT EXISTS bili_tracks(
   UNIQUE(playlist_id, bvid, cid)
 );
 CREATE INDEX IF NOT EXISTS idx_bili_tracks_pl ON bili_tracks(playlist_id, position);
+CREATE TABLE IF NOT EXISTS mv_bindings(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  bvid TEXT NOT NULL,
+  cid INTEGER NOT NULL DEFAULT 0,
+  source_pid INTEGER,
+  confidence REAL NOT NULL DEFAULT 1.0,
+  match_type TEXT NOT NULL DEFAULT 'manual',
+  status INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  UNIQUE(track_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mv_bindings_track ON mv_bindings(track_id);
 "#;
 
 const TRACK_COLS: &str =
