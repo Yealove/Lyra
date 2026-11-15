@@ -3501,9 +3501,9 @@ function mvRow(v, i) {
   const bound = MV_MAP[MV_SEARCH.trackId]?.bvid === v.bvid;
   // hdslb 封面 CDN 拒绝携带应用 origin 的 Referer——必须 no-referrer（与在线歌单封面同规则）；
   // http 一律升级 https（协议相对 // 与 ATS 明文拦截兼容）
-  const cover = v.cover
-    ? (v.cover.startsWith('//') ? 'https:' : v.cover.startsWith('http://') ? 'https://' + v.cover.slice(7) : v.cover)
-    : '';
+  const c0 = v.cover || '';
+  const cover = c0.startsWith('//') ? 'https:' + c0
+    : c0.startsWith('http://') ? 'https://' + c0.slice(7) : c0;
   return `<div class="mv-row">
     ${cover ? `<img src="${esc(cover)}" referrerpolicy="no-referrer" loading="lazy" onerror="this.style.visibility='hidden'">` : '<div class="mv-ph"></div>'}
     <div class="mv-info">
