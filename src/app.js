@@ -12,10 +12,6 @@ const state = {
   artistImgs: {},
   view: 'albums', albumKey: null, artist: null, playlistId: null, tab: 'providers', folder: null, folderTab: 'tracks',
   tracksSort: { key: null, dir: 1 },   // 曲目视图排序：key=null 专辑序 | title 拼音 | dur 时长 | plays 播放次数 | added 添加时间；dir 1 升 | -1 降
-  // 专辑/歌单网格排序（localStorage 持久化）：albumsSort.key=artist|album|year|tracks；
-  // plsSort.key=''=默认（本地块+在线块）|name|count（混排）
-  albumsSort: (() => { try { return { key: 'artist', dir: 1, ...JSON.parse(localStorage.getItem('lyra.albumsSort') || '{}') }; } catch { return { key: 'artist', dir: 1 }; } })(),
-  plsSort: (() => { try { return { key: '', dir: 1, ...JSON.parse(localStorage.getItem('lyra.plsSort') || '{}') }; } catch { return { key: '', dir: 1 }; } })(),
   trackFilter: { genre: '', decade: '' },  // 曲目视图筛选：流派/年代（与搜索词 AND）
   version: '0.1.0',
   search: '',
@@ -270,26 +266,10 @@ const fmtArtists = s => {
 const hit = t => !state.search || t.title.toLowerCase().includes(state.search) || t.artist.toLowerCase().includes(state.search) || t.album.toLowerCase().includes(state.search);
 
 /* ================= 视图 ================= */
-/// 网格排序条（专辑/歌单视图共用样式）：下拉选维度 + 方向按钮
-function gridSortSel(s, opts, setFn, dirFn) {
-  return `<select onchange="${setFn}(this.value)" style="padding:6px 10px;border-radius:8px;border:1px solid var(--line2);background:var(--bg2);color:var(--tx0);font-size:12px;outline:none">
-    ${opts.map(([v, l]) => `<option value="${v}" ${s.key === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-    <button class="btn sm" onclick="${dirFn}()" title="切换方向">${s.dir > 0 ? '↑' : '↓'}</button>`;
-}
 function vAlbums() {
-  // 排序：艺人/专辑名 拼音序（localeCompare zh：中文按拼音、英文按字母，混合自然）
-  const { key, dir } = state.albumsSort;
-  const list = L.albums
+  // 自定义顺序（长按封面拖动）∪ 新增专辑（默认艺人拼音序追加末尾）
+  const list = orderedAlbums()
     .filter(a => !state.search || a.album.toLowerCase().includes(state.search) || a.artist.toLowerCase().includes(state.search));
-  const albCmp = (a, b) => a.album.localeCompare(b.album, 'zh-CN');
-  const cmp = {
-    artist: (a, b) => a.artist.localeCompare(b.artist, 'zh-CN') || albCmp(a, b),
-    album: (a, b) => albCmp(a, b) || a.artist.localeCompare(b.artist, 'zh-CN'),
-    year: (a, b) => (a.year || 0) - (b.year || 0) || albCmp(a, b),
-    tracks: (a, b) => (a.track_count || 0) - (b.track_count || 0) || albCmp(a, b),
-  }[key] || ((a, b) => a.artist.localeCompare(b.artist, 'zh-CN') || albCmp(a, b));
-  list.sort(cmp);
-  if (dir < 0) list.reverse();
   if (!L.albums.length) return `<div class="empty"><b>曲库还是空的</b><br>点击侧栏「添加音乐目录」选择你的音乐文件夹<br><span class="muted">支持 MP3 / FLAC / WAV / OGG / M4A / AAC / Opus</span><br><button class="btn pri" style="margin-top:14px" onclick="doScan()">添加音乐目录</button></div>`;
   // 搜索时：歌曲命中置顶（可点播，上下文=过滤集），其后才是专辑卡片
   let songs = '';
@@ -304,17 +284,16 @@ function vAlbums() {
       songs = `<div class="nav-h" style="padding-left:0">专辑</div>`;
     }
   }
-  return `<div class="h-row"><h1>${state.search ? '搜索' : '专辑'}</h1><span class="sub">${state.search ? `${list.length} 张专辑` : list.length + ' 张专辑'}</span>
-    <span style="flex:1"></span>${gridSortSel(state.albumsSort, [['artist', '按艺人'], ['album', '按专辑名'], ['year', '按年份'], ['tracks', '按曲目数']], 'setAlbumsSort', 'toggleAlbumsDir')}</div>
+  return `<div class="h-row"><h1>${state.search ? '搜索' : '专辑'}</h1><span class="sub">${state.search ? `${list.length} 张专辑` : list.length + ' 张专辑'}</span></div>
   ${songs}
-  <div class="grid">${list.map(a => `<div class="album-card" data-key="${enc(a.album_key)}" onclick="go('album','${enc(a.album_key)}')"><div class="cv-wrap">${cover(a.cover, a.album, 150)}
+  <div class="grid">${list.map(a => `<div class="album-card" data-key="${enc(a.album_key)}" onclick="go('album','${enc(a.album_key)}')" title="长按封面可拖动排序"><div class="cv-wrap">${cover(a.cover, a.album, 150)}
     <div class="img-ovl" onclick="event.stopPropagation();coverSourceDialog('album','${enc(a.album_key)}')">获取</div></div>
     <div class="album-meta"><div class="t">${esc(a.album)}</div>
     <div class="a">${esc(fmtArtists(a.artist))}${a.year ? ' · ' + a.year : ''}</div>
     <div class="a">${sbadge(a.source)} · ${a.track_count} 首</div></div></div>`).join('')}</div>`;
 }
-/// 歌单总览（专辑页同款卡片网格）：本地歌单 + 在线歌单。
-/// 排序：默认本地在前在线在后（各自原序）；名称/曲目数时本地+在线混排
+/// 歌单总览（专辑页同款卡片网格）：本地歌单 + 在线歌单，自定义顺序混排
+/// （长按封面拖动；新增歌单按默认序追加在末尾）
 function vPlaylistsAll() {
   const local = L.playlists;
   const online = L.biliPlaylists;
@@ -329,36 +308,20 @@ function vPlaylistsAll() {
       <button title="重命名" onclick="event.stopPropagation();${kind === 'bili' ? 'uiBiliRename' : 'uiRename'}(${id})">${ICON_EDIT}</button>
       <button title="删除" onclick="event.stopPropagation();${kind === 'bili' ? 'uiBiliDelete' : 'uiDelete'}(${id})">${ICON_DEL}</button></div>`;
   const localCard = p => `
-    <div class="album-card" onclick="go('playlist',${p.id})">
+    <div class="album-card" data-plorder="l${p.id}" onclick="go('playlist',${p.id})" title="长按封面可拖动排序">
       <div class="cv-wrap">${cover(p.cover, p.name, 150)}${acts('local', p.id)}</div>
       <div class="album-meta"><div class="t">${esc(p.name)}</div>
         <div class="a">${p.count} 首</div></div></div>`;
   const onlineCard = p => `
-    <div class="album-card" onclick="go('online',${p.id})">
+    <div class="album-card" data-plorder="b${p.id}" onclick="go('online',${p.id})" title="长按封面可拖动排序">
       <div class="cv-wrap">${p.cover
         ? `<div class="cover" style="width:150px;height:150px"><img src="${p.cover}" referrerpolicy="no-referrer" loading="lazy"></div>`
         : cover(null, p.name, 150)}${acts('bili', p.id)}</div>
       <div class="album-meta"><div class="t">${esc(p.name)}</div>
         <div class="a">${p.hasNew ? '<span class="badge b-new" style="margin-right:4px">NEW</span>' : ''}<span class="pv-kind">在线</span>${p.count} 首</div></div></div>`;
-  // 排序：key='' 保持默认（本地块 + 在线块）；name/count 时合并混排
-  const { key, dir } = state.plsSort;
-  let cards;
-  if (key === 'name' || key === 'count') {
-    const items = [
-      ...local.map(p => ({ name: p.name, count: p.count || 0, html: localCard(p) })),
-      ...online.map(p => ({ name: p.name, count: p.count || 0, html: onlineCard(p) })),
-    ];
-    items.sort(key === 'name'
-      ? (a, b) => a.name.localeCompare(b.name, 'zh-CN')
-      : (a, b) => a.count - b.count || a.name.localeCompare(b.name, 'zh-CN'));
-    if (dir < 0) items.reverse();
-    cards = items.map(i => i.html).join('');
-  } else {
-    cards = local.map(localCard).join('') + online.map(onlineCard).join('');
-  }
+  const cards = orderedPls().map(({ kind, p }) => (kind === 'local' ? localCard : onlineCard)(p)).join('');
   return `<div class="h-row"><h1>歌单</h1><span class="sub">${total} 个（本地 ${local.length} · 在线 ${online.length}）</span>
       <span style="flex:1"></span>
-      ${gridSortSel(state.plsSort, [['', '默认（本地 · 在线）'], ['name', '按名称'], ['count', '按曲目数']], 'setPlsSort', 'togglePlsDir')}
       <button class="btn pri" onclick="uiNewPlaylist()">${UI.plus} 新建歌单</button></div>
     <div class="grid">${cards}</div>`;
 }
@@ -643,15 +606,122 @@ function vTracks() {
   ${rows.map((t, k) => trow(t, { no: k + 1 })).join('') || '<div class="empty">无匹配</div>'}</div>`;
 }
 function setTrackFilter(k, v) { state.trackFilter = { ...(state.trackFilter || {}), [k]: v }; render(); }
-/// 专辑/歌单网格排序（持久化 localStorage，重启保持）
-function saveGridSorts() {
-  localStorage.setItem('lyra.albumsSort', JSON.stringify(state.albumsSort));
-  localStorage.setItem('lyra.plsSort', JSON.stringify(state.plsSort));
+/* ================= 网格卡片自定义排序（长按封面拖动，专辑/歌单页共用） =================
+   顺序存 localStorage（专辑存 album_key 列表；歌单存 'l{id}'/'b{id}' 混合列表），
+   渲染时自定义序在前、新增项按默认序追加在末尾。长按 500ms 激活拖动，
+   拖动中原卡片占位、克隆卡片跟随指针，跨卡片的左右半区决定插前/插后。 */
+const lsJson = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k) || 'null'); return v ?? d; } catch { return d; } };
+
+/// 专辑渲染顺序：自定义序 ∪ 新增专辑（默认艺人拼音序追加在末尾）
+function orderedAlbums() {
+  const ord = lsJson('lyra.albumOrder', []);
+  const by = new Map(L.albums.map(a => [a.album_key, a]));
+  const out = [];
+  for (const k of ord) {
+    const a = by.get(k);
+    if (a) { out.push(a); by.delete(k); }
+  }
+  out.push(...[...by.values()].sort((a, b) =>
+    a.artist.localeCompare(b.artist, 'zh-CN') || a.album.localeCompare(b.album, 'zh-CN')));
+  return out;
 }
-function setAlbumsSort(k) { state.albumsSort = { key: k || 'artist', dir: 1 }; saveGridSorts(); render(); }
-function toggleAlbumsDir() { state.albumsSort.dir *= -1; saveGridSorts(); render(); }
-function setPlsSort(k) { state.plsSort = { key: k || '', dir: 1 }; saveGridSorts(); render(); }
-function togglePlsDir() { state.plsSort.dir *= -1; saveGridSorts(); render(); }
+
+/// 歌单渲染顺序：[{kind:'local'|'online', p}] 自定义混排 ∪ 新增（本地前在线后追加）
+function orderedPls() {
+  const ord = lsJson('lyra.plOrder', []);
+  const by = new Map([
+    ...L.playlists.map(p => ['l' + p.id, { kind: 'local', p }]),
+    ...L.biliPlaylists.map(p => ['b' + p.id, { kind: 'online', p }]),
+  ]);
+  const out = [];
+  for (const k of ord) {
+    const it = by.get(k);
+    if (it) { out.push(it); by.delete(k); }
+  }
+  out.push(...L.playlists.filter(p => by.has('l' + p.id)).map(p => ({ kind: 'local', p })));
+  out.push(...L.biliPlaylists.filter(p => by.has('b' + p.id)).map(p => ({ kind: 'online', p })));
+  return out;
+}
+
+let GD = null;          // 拖动会话 {timer,card,kind,ghost,ox,oy}
+let gdEndedAt = 0;      // 拖动结束时间戳（吞掉松手后的 click，防误开详情）
+function gridDragDown(e) {
+  if (state.search || e.button !== 0) return; // 过滤中/非左键不允许排序
+  const card = e.target.closest?.('.cv-wrap')?.closest('.album-card');
+  if (!card) return;
+  const kind = state.view === 'albums' ? 'albums' : state.view === 'playlists' ? 'pls' : null;
+  if (!kind) return;
+  GD = { kind, card, timer: 0, ghost: null };
+  GD.timer = setTimeout(() => gridDragBegin(e), 500);
+  const cancel = () => { if (GD && !GD.ghost) clearTimeout(GD.timer); };
+  window.addEventListener('pointerup', cancel, { once: true });
+  window.addEventListener('pointercancel', cancel, { once: true });
+}
+function gridDragBegin(e) {
+  if (!GD) return;
+  const r = GD.card.getBoundingClientRect();
+  const ghost = GD.card.cloneNode(true);
+  ghost.classList.add('gd-ghost');
+  ghost.style.width = r.width + 'px';
+  ghost.style.height = r.height + 'px';
+  document.body.appendChild(ghost);
+  GD.ghost = ghost;
+  GD.ox = e.clientX - r.left;
+  GD.oy = e.clientY - r.top;
+  GD.card.classList.add('gd-src');
+  document.body.classList.add('grid-dragging');
+  gdGhostMove(e.clientX, e.clientY);
+  window.addEventListener('pointermove', gridDragMove);
+  window.addEventListener('pointerup', gridDragEnd, { once: true });
+  window.addEventListener('pointercancel', gridDragEnd, { once: true });
+}
+function gdGhostMove(x, y) {
+  GD.ghost.style.left = (x - GD.ox) + 'px';
+  GD.ghost.style.top = (y - GD.oy) + 'px';
+}
+function gridDragMove(e) {
+  if (!GD?.ghost) return;
+  gdGhostMove(e.clientX, e.clientY);
+  const over = document.elementFromPoint(e.clientX, e.clientY)?.closest('.album-card');
+  if (over && over !== GD.card) {
+    const r = over.getBoundingClientRect();
+    const after = e.clientX > r.left + r.width / 2; // 目标卡片左右半区 → 插后/插前
+    over.parentNode.insertBefore(GD.card, after ? over.nextSibling : over);
+  }
+  // 视口边缘自动滚动（网格常超一屏）
+  const m = document.getElementById('main');
+  if (m) {
+    const mr = m.getBoundingClientRect();
+    if (e.clientY < mr.top + 64) m.scrollTop -= 16;
+    else if (e.clientY > mr.bottom - 64) m.scrollTop += 16;
+  }
+}
+function gridDragEnd() {
+  if (!GD) return;
+  clearTimeout(GD.timer);
+  if (GD.ghost) {
+    GD.ghost.remove();
+    GD.card.classList.remove('gd-src');
+    document.body.classList.remove('grid-dragging');
+    window.removeEventListener('pointermove', gridDragMove);
+    // 读取 DOM 顺序持久化（DOM 已是最终布局，不重渲染防滚动跳动）；
+    // 专辑卡片 data-key 是 encodeURIComponent 编码，解码回原始 album_key 匹配
+    const keyOf = c => GD.kind === 'albums' ? decodeURIComponent(c.dataset.key || '') : c.dataset.plorder;
+    const keys = [...view.querySelectorAll('.album-card')].map(keyOf).filter(Boolean);
+    localStorage.setItem(GD.kind === 'albums' ? 'lyra.albumOrder' : 'lyra.plOrder', JSON.stringify(keys));
+    gdEndedAt = Date.now();
+    toast('排序已保存', 'ok');
+  }
+  GD = null;
+}
+// 拖动结束后的 click 吞掉（capture 先于卡片 onclick）
+document.addEventListener('click', e => {
+  if (Date.now() - gdEndedAt < 350 && e.target.closest?.('.album-card')) {
+    e.stopImmediatePropagation();
+    e.preventDefault();
+  }
+}, true);
+view.addEventListener('pointerdown', gridDragDown);
 function setTracksSortKey(k) { state.tracksSort = { key: k || null, dir: 1 }; render(); }
 function toggleTracksDir() { state.tracksSort.dir *= -1; render(); }
 // 三态循环：默认 → 升序 → 降序 → 默认；点另一列直接从该列升序开始
