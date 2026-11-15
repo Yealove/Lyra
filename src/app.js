@@ -3499,9 +3499,13 @@ async function mvSearchGo() {
 function mvRow(v, i) {
   const near = MV_SEARCH.dur && v.duration && Math.abs(v.duration - MV_SEARCH.dur) <= 3;
   const bound = MV_MAP[MV_SEARCH.trackId]?.bvid === v.bvid;
-  const cover = v.cover ? (v.cover.startsWith('//') ? 'https:' + v.cover : v.cover) : '';
+  // hdslb 封面 CDN 拒绝携带应用 origin 的 Referer——必须 no-referrer（与在线歌单封面同规则）；
+  // http 一律升级 https（协议相对 // 与 ATS 明文拦截兼容）
+  const cover = v.cover
+    ? (v.cover.startsWith('//') ? 'https:' : v.cover.startsWith('http://') ? 'https://' + v.cover.slice(7) : v.cover)
+    : '';
   return `<div class="mv-row">
-    ${cover ? `<img src="${esc(cover)}" loading="lazy" onerror="this.style.visibility='hidden'">` : '<div class="mv-ph"></div>'}
+    ${cover ? `<img src="${esc(cover)}" referrerpolicy="no-referrer" loading="lazy" onerror="this.style.visibility='hidden'">` : '<div class="mv-ph"></div>'}
     <div class="mv-info">
       <div class="mv-t">${esc(v.title)}${near ? ' <span class="badge b-clean">时长吻合</span>' : ''}</div>
       <div class="mv-a">${esc(v.upper)} · ${fmt(v.duration)}${v.play ? ' · ' + (v.play >= 10000 ? (v.play / 10000).toFixed(1) + '万' : v.play) + '播放' : ''}</div>
