@@ -2902,15 +2902,8 @@ function closeVideo() {
     updateVolIcon(state.volume);
   }
   lastNpId = null; syncBar();
-  // 本地曲 MV 模式：关闭即直接续播本地歌曲（用户明确语义：看完 MV 回来听歌）
-  if (MV_OPEN != null) {
-    MV_OPEN = null;
-    if (state.src === 'local' && state.curId != null) {
-      invoke('music_resume').catch(() => {});
-      state.playing = true;
-      syncBar();
-    }
-  }
+  // 本地曲 MV 模式：关闭视频保持暂停（与 B 站视频关闭行为一致），用户手动续播
+  MV_OPEN = null;
   videoWasPlaying = false;
 }
 /// 播放条右侧按钮：B 站曲=视频图标；本地曲已绑 MV=MV 图标。
