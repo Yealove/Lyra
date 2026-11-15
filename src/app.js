@@ -341,7 +341,6 @@ function vAlbum() {
     <div class="meta"><b>${esc(fmtArtists(a.artist))}</b>${a.year ? ' · ' + a.year : ''} · ${ts.length} 首 · ${fmt(a.duration)} ${sbadge(a.source)}</div>
     <div class="acts">
       <button class="btn pri" onclick="playAlbumNow('${enc(a.album_key)}')">${UI.play} 播放全部</button>
-      <button class="btn" onclick="fetchAlbumLyrics('${enc(a.album_key)}')">获取本专辑歌词（LRCLIB）</button>
     </div></div></div>
   <div class="tlist"><div class="tlist-h"><span>#</span><span>标题</span><span>排序依据</span><span>时长</span></div>
   ${ts.map((t, i) => {
@@ -1482,15 +1481,6 @@ function playAlbumNow(keyEnc) {
   const key = decodeURIComponent(keyEnc);
   const ids = albumTracks(key).map(t => t.id);
   if (ids.length) playList(ids, 0);
-}
-async function fetchAlbumLyrics(keyEnc) {
-  const key = decodeURIComponent(keyEnc) || state.albumKey;
-  const ts = albumTracks(key).filter(t => !t.has_lyrics);
-  if (!ts.length) return toast('本专辑全部曲目已有歌词', 'info');
-  toast(`为本专辑 ${ts.length} 首获取歌词…`, 'info');
-  let ok = 0;
-  for (const t of ts) { try { await invoke('fetch_online_lyrics', { trackId: t.id }); ok++; } catch { } await new Promise(r => setTimeout(r, 350)); }
-  await refresh(); toast(`完成：成功 ${ok} / ${ts.length}`, ok ? 'ok' : 'info');
 }
 async function lyricsAction(id, btn) {
   // 直接弹多源选择，应用后局部刷新行徽标——不跳转歌词页、不改动当前播放曲目
