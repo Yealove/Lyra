@@ -1684,6 +1684,15 @@ async function toggleBiliEnabled(on) {
 }
 /// MV 绑定功能总开关：关闭隐藏全部入口（按钮/徽标/播放条图标），数据保留
 let MV_ENABLED = true;
+/// B 站开关子设置（高音质登录/音频缓存）默认折叠，点按钮展开（状态跨 render 保持）
+let biliSubOpen = false;
+function toggleBiliSub() {
+  biliSubOpen = !biliSubOpen;
+  const el = document.getElementById('biliSub');
+  if (el) el.style.display = biliSubOpen ? '' : 'none';
+  const tg = document.getElementById('biliSubTg');
+  if (tg) tg.textContent = biliSubOpen ? '收起子设置 ▴' : '子设置（高音质登录 / 音频缓存） ▾';
+}
 async function loadMvEnabled() {
   try {
     const v = await invoke('get_mv_enabled');
@@ -2346,11 +2355,10 @@ function vSettings() {
      <div class="tgl"><div><div class="tt">在线歌单（B 站）</div>
       <div class="td">关闭后隐藏侧栏在线歌单与相关入口、停止在线播放（数据与缓存保留，重新开启即恢复）。订阅追更开关在各个歌单的详情页。</div></div>
       <label class="switch"><input type="checkbox" ${BILI_ON ? 'checked' : ''} onchange="toggleBiliEnabled(this.checked)"><i></i></label></div>
-     <div class="tgl"><div><div class="tt">MV 绑定（B 站视频）</div>
-      <div class="td">本地曲可搜索绑定 B 站 MV（曲目行 MV 按钮/徽标、播放条 MV 图标）。关闭后隐藏全部 MV 入口，绑定数据保留，重新开启即恢复。</div></div>
-      <label class="switch"><input type="checkbox" ${MV_ENABLED ? 'checked' : ''} onchange="toggleMvEnabled(this.checked)"><i></i></label></div>
      ${BILI_ON ? `
-     <div style="margin:8px 0 2px 6px;padding-left:16px;border-left:2px solid var(--line2)">
+     <div style="margin:2px 0 4px 6px">
+      <button id="biliSubTg" class="btn sm" onclick="toggleBiliSub()">${biliSubOpen ? '收起子设置 ▴' : '子设置（高音质登录 / 音频缓存） ▾'}</button>
+      <div id="biliSub" style="display:${biliSubOpen ? '' : 'none'};padding-left:14px;border-left:2px solid var(--line2);margin-top:6px">
      <div class="tgl"><div><div class="tt">高音质（B 站登录）</div>
       <div class="td">未登录上限 192kbps AAC；登录解锁更高档位（Hi-Res FLAC 需大会员）。对之后的播放与缓存生效，已缓存不自动升级。</div></div>
       <label class="switch"><input type="checkbox" ${BILI_HIRES.enabled ? 'checked' : ''} onchange="biliHiresToggle(this.checked)"><i></i></label></div>
@@ -2369,8 +2377,12 @@ function vSettings() {
      <div class="frow" style="margin-top:8px"><label>音频缓存</label>
       <span class="td">占用 <b>${fmtMB(BILI_CACHE_INFO.usedMb || 0)}</b> · ${BILI_CACHE_INFO.files || 0} 首 · 仅音频不含视频，断网可播</span>
       <button class="btn sm" onclick="clearBiliCache(this)">清理</button></div>
+      </div>
      </div>
     ` : ''}
+     <div class="tgl"><div><div class="tt">MV 绑定（B 站视频）</div>
+      <div class="td">本地曲可搜索绑定 B 站 MV（曲目行 MV 按钮/徽标、播放条 MV 图标）。关闭后隐藏全部 MV 入口，绑定数据保留，重新开启即恢复。</div></div>
+      <label class="switch"><input type="checkbox" ${MV_ENABLED ? 'checked' : ''} onchange="toggleMvEnabled(this.checked)"><i></i></label></div>
      </div>`;
 
   const secs = { playback: secPlayback, appearance: secAppearance, lyrics: secLyrics, providers: secProviders, library: secLibrary, feature: secFeature, hidden: secHidden, about: secAbout };
