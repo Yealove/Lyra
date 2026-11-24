@@ -149,7 +149,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei
 #rightbar .pbtn{width:32px;height:32px}
 #volWrap{display:flex;align-items:center;gap:8px;width:120px;color:var(--tx2)}
 #volWrap input{flex:1;accent-color:var(--accent)}
-#drawer{position:fixed;top:56px;right:0;bottom:92px;width:330px;background:var(--bg1);border-left:1px solid var(--line);transform:translateX(100%);transition:.25s;z-index:95;display:flex;flex-direction:column}
+#drawer{position:fixed;top:56px;right:0;bottom:92px;width:330px;background:var(--bg1);border-left:1px solid var(--line);transform:translateX(100%);transition:.25s;z-index:110;display:flex;flex-direction:column}
 #drawer.open{transform:none;box-shadow:-12px 0 32px rgba(0,0,0,.3)}
 #drawer .dh{display:flex;align-items:center;gap:8px;padding:16px 18px 10px;font-weight:600}
 #drawer .dh .grow{flex:1}
