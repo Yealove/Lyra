@@ -1590,7 +1590,8 @@ mod tests {
     }
 
     fn db_test_schema() -> &'static str {
-        // 与 v6 迁移一致的表结构（测试独立，不依赖 open()）
+        // 与最新迁移（v11）一致的表结构（测试独立，不依赖 open()）。
+        // 新增列必须同步这里——playlist_detail 的 SELECT 静默失败会表现为"曲目消失"
         "CREATE TABLE bili_playlists(
             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, cover TEXT,
             mid INTEGER, season_id INTEGER, src_bvid TEXT, src_url TEXT, subscribed INTEGER NOT NULL DEFAULT 0,
@@ -1602,8 +1603,9 @@ mod tests {
             duration REAL NOT NULL DEFAULT 0, upper TEXT, pubdate INTEGER,
             playlist_id INTEGER NOT NULL REFERENCES bili_playlists(id) ON DELETE CASCADE,
             position INTEGER NOT NULL, page INTEGER NOT NULL DEFAULT 1,
+            lyrics TEXT,
             hidden INTEGER NOT NULL DEFAULT 0,
-            cached INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL,
+            cached INTEGER NOT NULL DEFAULT 0, cache_quality INTEGER, added_at INTEGER NOT NULL,
             UNIQUE(playlist_id, bvid, cid));
          CREATE INDEX idx_bili_tracks_pl ON bili_tracks(playlist_id, position);"
     }
