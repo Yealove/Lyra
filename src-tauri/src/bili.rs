@@ -411,6 +411,14 @@ impl BiliClient {
     /// 高档位解码失败自然降级（symphonia 对 fMP4-FLAC 的支持不确定，
     /// 降级链保证任何账号状态都能出声）
     pub fn resolve_audio(&mut self, bvid: &str, cid: i64) -> Result<(i64, Vec<String>, u64), String> {
+        let (cid, cands, size) = self.resolve_audio_tiered(bvid, cid)?;
+        Ok((cid, cands.into_iter().map(|(_, u)| u).collect(), size))
+    }
+
+    /// 音频流解析（档位版）：返回 (cid, 候选 (音质档位 id, URL) 按档位降序, 文件大小)。
+    /// 档位 id 映射见 bili_proxy::quality_name（30251 Hi-Res > 30280 192k > 30232 > 30216）；
+    /// backupUrl 继承主 URL 的档位——缓存下载成功后据此记录实际音质
+    pub fn resolve_audio_tiered(&mut self, bvid: &str, cid: i64) -> Result<(i64, Vec<(i64, String)>, u64), String> {
         let cid = if cid > 0 {
             cid
         } else {
@@ -449,25 +457,26 @@ impl BiliClient {
         streams.sort_by(|a, b| {
             b["id"].as_i64().unwrap_or(0).cmp(&a["id"].as_i64().unwrap_or(0))
         });
-        let mut urls: Vec<String> = Vec::new();
+        let mut cands: Vec<(i64, String)> = Vec::new();
         let mut size = 0u64;
         for a in streams.iter() {
+            let qid = a["id"].as_i64().unwrap_or(0);
             for u in std::iter::once(a["baseUrl"].as_str())
                 .chain(a["backupUrl"].as_array().map(|v| v.iter().map(|x| x.as_str())).into_iter().flatten())
                 .flatten()
             {
-                if !urls.iter().any(|x| x == u) {
-                    urls.push(u.to_string());
+                if !cands.iter().any(|(_, x)| x == u) {
+                    cands.push((qid, u.to_string()));
                 }
             }
             if size == 0 {
                 size = a["size"].as_u64().unwrap_or(0);
             }
         }
-        if urls.is_empty() {
+        if cands.is_empty() {
             return Err("无可用音频流（充电专属/付费/失效视频）".into());
         }
-        Ok((cid, urls, size))
+        Ok((cid, cands, size))
     }
 
     /// 视频搜索（wbi/search/type，search_type=video）——本地曲 MV 绑定弹窗用。
@@ -750,6 +759,15 @@ pub struct BiliTrack {
     /// 分 P 序号（视频模式 iframe 用 ?page=N）
     pub page: i64,
     pub cached: bool,
+    /// 缓存音质名（"192kbps" / "Hi-Res"…；旧缓存未记录为 None）
+    pub cache_quality: Option<String>,
+}
+
+/// 档位 id → 展示名（quality_name 的"自动"→None，旧数据/未知档不显示）
+fn quality_label(qid: Option<i64>) -> Option<String> {
+    qid.filter(|q| *q > 0)
+        .map(|q| crate::bili_proxy::quality_name(q).to_string())
+        .filter(|s| s != "自动")
 }
 
 pub fn list_playlists(conn: &Connection) -> Vec<BiliPlaylist> {
@@ -808,7 +826,7 @@ pub fn playlist_detail(conn: &Connection, pid: i64) -> Option<serde_json::Value>
         .ok()?;
     let tracks: Vec<BiliTrack> = conn
         .prepare(
-            "SELECT id, bvid, title, cover, duration, upper, pubdate, position, page, cached
+            "SELECT id, bvid, title, cover, duration, upper, pubdate, position, page, cached, cache_quality
              FROM bili_tracks WHERE playlist_id=?1 AND hidden=0 ORDER BY position",
         )
         .and_then(|mut s| {
@@ -824,6 +842,7 @@ pub fn playlist_detail(conn: &Connection, pid: i64) -> Option<serde_json::Value>
                     position: r.get(7)?,
                     page: r.get(8)?,
                     cached: r.get::<_, i64>(9)? != 0,
+                    cache_quality: quality_label(r.get(10)?),
                 })
             })
             .map(|rows| rows.filter_map(|x| x.ok()).collect())
@@ -841,7 +860,7 @@ pub fn playlist_detail(conn: &Connection, pid: i64) -> Option<serde_json::Value>
 
 pub fn hidden_tracks(conn: &Connection, pid: i64) -> Vec<BiliTrack> {
     conn.prepare(
-        "SELECT id, bvid, title, cover, duration, upper, pubdate, position, page, cached
+        "SELECT id, bvid, title, cover, duration, upper, pubdate, position, page, cached, cache_quality
          FROM bili_tracks WHERE playlist_id=?1 AND hidden=1 ORDER BY position",
     )
     .and_then(|mut s| {
@@ -857,6 +876,7 @@ pub fn hidden_tracks(conn: &Connection, pid: i64) -> Vec<BiliTrack> {
                 position: r.get(7)?,
                 page: r.get(8)?,
                 cached: r.get::<_, i64>(9)? != 0,
+                cache_quality: quality_label(r.get(10)?),
             })
         })
         .map(|rows| rows.filter_map(|x| x.ok()).collect())
@@ -1189,19 +1209,20 @@ pub fn clear_cache(conn: &Connection, app: &tauri::AppHandle) -> serde_json::Val
             let _ = std::fs::remove_file(e.path());
         }
     }
-    let _ = conn.execute("UPDATE bili_tracks SET cached=0", []);
+    let _ = conn.execute("UPDATE bili_tracks SET cached=0, cache_quality=NULL", []);
     serde_json::json!({ "freedMb": freed / 1024 / 1024 })
 }
 
-/// 下载单曲缓存：resolve → 流式写 .part → rename → cached=1。
-/// 已缓存（标记 + 文件都在）直接返回。URL 依次尝试 baseUrl/backupUrl
+/// 下载单曲缓存：resolve → 流式写 .part → rename → cached=1 + cache_quality（实际音质档位）。
+/// 已缓存（标记 + 文件都在）直接返回（档位 0=沿用库里已记录值）。
+/// URL 依次尝试 baseUrl/backupUrl（各候选带档位 id，成功者即缓存音质）
 pub fn download_track(
     app: &tauri::AppHandle,
     conn: &Connection,
     client: &mut BiliClient,
     tid: i64,
     progress: &dyn Fn(u64, u64),
-) -> Result<(), String> {
+) -> Result<i64, String> {
     let (bvid, cid, cached): (String, i64, i64) = conn
         .query_row(
             "SELECT bvid, cid, cached FROM bili_tracks WHERE id=?1",
@@ -1211,9 +1232,9 @@ pub fn download_track(
         .map_err(|e| format!("读取曲目失败: {e}"))?;
     let dst = cache_path(app, &bvid, cid);
     if cached != 0 && dst.is_file() {
-        return Ok(());
+        return Ok(0);
     }
-    let (cid_new, urls, hint_size) = client.resolve_audio(&bvid, cid)?;
+    let (cid_new, cands, hint_size) = client.resolve_audio_tiered(&bvid, cid)?;
     if cid_new != cid {
         let _ = conn.execute(
             "UPDATE bili_tracks SET cid=?1 WHERE id=?2",
@@ -1223,7 +1244,7 @@ pub fn download_track(
     let http = cdn_client()?;
     let part = dst.with_extension("m4s.part");
     let mut last_err = String::new();
-    for url in urls.iter() {
+    for (qid, url) in cands.iter() {
         let resp = match http.get(url).send() {
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
@@ -1327,8 +1348,12 @@ pub fn download_track(
             let _ = std::fs::remove_file(&dst);
             continue;
         }
-        let _ = conn.execute("UPDATE bili_tracks SET cached=1 WHERE id=?1", [tid]);
-        return Ok(());
+        // 成功候选的档位 id 即缓存音质（30251 Hi-Res / 30280 192kbps / …）
+        let _ = conn.execute(
+            "UPDATE bili_tracks SET cached=1, cache_quality=?2 WHERE id=?1",
+            rusqlite::params![tid, qid],
+        );
+        return Ok(*qid);
     }
     let _ = std::fs::remove_file(&part);
     Err(format!("音频流下载失败: {last_err}"))

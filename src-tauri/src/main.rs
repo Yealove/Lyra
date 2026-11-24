@@ -1252,7 +1252,7 @@ fn bili_build_decoder(
         if _cached != 0 {
             eprintln!("[lyra-bili] 缓存校验失败，清废缓存转在线流: {bvid}");
             let _ = std::fs::remove_file(bili::cache_path(app, &bvid, cid));
-            let _ = conn.execute("UPDATE bili_tracks SET cached=0 WHERE id=?1", [tid]);
+            let _ = conn.execute("UPDATE bili_tracks SET cached=0, cache_quality=NULL WHERE id=?1", [tid]);
         }
         // 命中 URL 缓存直接跳过 resolve（1-2s 网络）
         let (cid_new, urls, _size) = match cached_urls(&bvid, cid) {
@@ -2169,7 +2169,11 @@ fn bili_cache_track(app: AppHandle, tid: i64) -> Result<(), String> {
                 let _ = app3.emit("bili-cache-progress", serde_json::json!({ "tid": tid, "received": recv, "total": total }));
             });
             let payload = match r {
-                Ok(()) => serde_json::json!({ "tid": tid }),
+                // 档位 id>0 → 附带音质名（192kbps/Hi-Res…；0=已缓存原样返回，沿用前端旧值）
+                Ok(qid) => serde_json::json!({
+                    "tid": tid,
+                    "quality": if qid > 0 { Some(bili_proxy::quality_name(qid)) } else { None },
+                }),
                 Err(e) => serde_json::json!({ "tid": tid, "error": e }),
             };
             let _ = app2.emit("bili-cache-done", payload);

@@ -2643,7 +2643,7 @@ async function loadOnlineView() {
         <div class="bcover">${t.cover
           ? `<img src="${t.cover}" referrerpolicy="no-referrer" loading="lazy">`
           : cover(null, t.title, 36, 6)}</div>
-        <div class="ti"><div class="t">${esc(t.title)}${t.cached ? ' <span class="badge b-clean" title="已缓存音频，断网可播">缓</span>' : ''}</div></div>
+        <div class="ti"><div class="t">${esc(t.title)}${t.cached ? ` <span class="badge b-clean" title="已缓存音频，断网可播">缓</span>${t.cache_quality ? `<span class="muted" style="font-size:10.5px;margin-left:2px">${esc(t.cache_quality)}</span>` : ''}` : ''}</div></div>
         <div class="ar">${esc(t.upper || '—')}</div>
         <div class="ar" style="color:var(--tx2);font-size:12px">${t.pubdate ? fmtDate(t.pubdate) : '—'}</div>
         <div class="du"><span class="dt">${fmt(t.duration)}</span><span class="ops">
@@ -4799,7 +4799,10 @@ async function doRemoveRoot(path, btn) {
   listen('bili-cache-done', e => {
     const { tid, error } = e.payload;
     const t = BILI_DETAIL?.tracks?.find(x => x.id === tid);
-    if (t) t.cached = !error;
+    if (t) {
+      t.cached = !error;
+      if (e.payload.quality) t.cache_quality = e.payload.quality; // 新缓存档位（已缓存原样返回不覆盖）
+    }
     if (state.view === 'online') loadOnlineView();
     if (error) {
       toast(`缓存失败：${error}`, 'err');

@@ -224,10 +224,14 @@ const MIGRATIONS: &[Migration] = &[
       );
       CREATE INDEX IF NOT EXISTS idx_mv_bindings_track ON mv_bindings(track_id);
       ALTER TABLE bili_playlists ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;"),
+    // 在线曲缓存音质：下载成功候选的档位 id（30251 Hi-Res / 30280 192kbps / …），
+    // 详情页"缓"徽标旁展示；清缓存/废缓存重置。旧缓存无记录显示纯"缓"
+    (11, "在线曲缓存音质列",
+     "ALTER TABLE bili_tracks ADD COLUMN cache_quality INTEGER;"),
 ];
 
 /// 当前程序支持的库结构版本（有迁移条目时 = 末条版本号）
-const DB_VERSION: i64 = 10;
+const DB_VERSION: i64 = 11;
 
 fn run_migrations(conn: &Connection, db_path: Option<&PathBuf>) -> Result<(), String> {
     run_migrations_with(conn, db_path.map(|p| p as &std::path::Path), MIGRATIONS, DB_VERSION)
@@ -692,6 +696,7 @@ CREATE TABLE IF NOT EXISTS bili_tracks(
   lyrics TEXT,
   hidden INTEGER NOT NULL DEFAULT 0,
   cached INTEGER NOT NULL DEFAULT 0,
+  cache_quality INTEGER,
   added_at INTEGER NOT NULL,
   UNIQUE(playlist_id, bvid, cid)
 );
