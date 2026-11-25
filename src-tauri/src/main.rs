@@ -1626,6 +1626,8 @@ async fn bili_parse_preview(url: String) -> Result<serde_json::Value, String> {
                     "kind": "video", "bvid": bvid, "name": title,
                     "cover": v.cover, "duration": total_dur, "upper": v.upper,
                     "pages": pages.len(),
+                    // 分 P 标题样例（P1 名）：添加弹窗的曲目标题选项直接显示标题名
+                    "partSample": v.title,
                 }))
             }
         }
@@ -1708,7 +1710,10 @@ async fn bili_add_video(
     // true=该歌单为这个视频新建（登记来源可订阅分P追更）；
     // false=加入已有歌单（可能是混合歌单，不登记不订阅）
     bind_source: Option<bool>,
+    // 曲目标题：'part'=分P名（默认）| 'total'=视频总标题（弹窗里按标题名选）
+    part_mode: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let total_title = part_mode.as_deref() == Some("total");
     tauri::async_runtime::spawn_blocking(move || {
         let bili::BiliRef::Video { bvid } = bili::parse_input(&url)? else {
             return Err("不是视频链接".into());
@@ -1716,7 +1721,7 @@ async fn bili_add_video(
         let conn = rusqlite::Connection::open(db::db_path(&app)).map_err(|e| e.to_string())?;
         let mut client = bili::BiliClient::new()?;
         let (added, tid) =
-            bili::add_video_opts(&conn, &mut client, &bvid, pid, bind_source.unwrap_or(false), Some(&url))?;
+            bili::add_video_opts(&conn, &mut client, &bvid, pid, bind_source.unwrap_or(false), Some(&url), total_title)?;
         Ok(serde_json::json!({ "added": added, "tid": tid }))
     })
     .await
