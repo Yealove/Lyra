@@ -1708,7 +1708,10 @@ async fn bili_add_video(
     // true=该歌单为这个视频新建（登记来源可订阅分P追更）；
     // false=加入已有歌单（可能是混合歌单，不登记不订阅）
     bind_source: Option<bool>,
+    // 曲目标题模式：'part'=分P名（默认，时间戳数字自动净化）| 'total'=视频总标题·P序号
+    part_mode: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let total_title = part_mode.as_deref() == Some("total");
     tauri::async_runtime::spawn_blocking(move || {
         let bili::BiliRef::Video { bvid } = bili::parse_input(&url)? else {
             return Err("不是视频链接".into());
@@ -1716,7 +1719,7 @@ async fn bili_add_video(
         let conn = rusqlite::Connection::open(db::db_path(&app)).map_err(|e| e.to_string())?;
         let mut client = bili::BiliClient::new()?;
         let (added, tid) =
-            bili::add_video_opts(&conn, &mut client, &bvid, pid, bind_source.unwrap_or(false), Some(&url))?;
+            bili::add_video_opts(&conn, &mut client, &bvid, pid, bind_source.unwrap_or(false), Some(&url), total_title)?;
         Ok(serde_json::json!({ "added": added, "tid": tid }))
     })
     .await

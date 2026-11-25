@@ -1084,11 +1084,13 @@ pub fn import_season(
 /// 添加单个视频：分 P 视频每个 P 独立成曲（音乐 UP 常用分 P 发专辑）。
 /// 返回 (是否有新增, 首个新曲 tid)
 pub fn add_video(conn: &Connection, client: &mut BiliClient, bvid: &str, pid: i64) -> Result<(bool, i64), String> {
-    add_video_opts(conn, client, bvid, pid, false, None)
+    add_video_opts(conn, client, bvid, pid, false, None, false)
 }
 
 /// bind_source=true：该歌单是为这个视频新建的 → 登记来源（分P追更）；
-/// 手动新建的「在线歌单」里拼不同视频时用 false（混合歌单，不登记不订阅）
+/// 手动新建的「在线歌单」里拼不同视频时用 false（混合歌单，不登记不订阅）。
+/// total_title=true：曲目标题用「视频总标题 · P序号」（用户在添加弹窗选择），
+/// 否则用分 P 名（UP 未填名的时间戳数字自动净化，见 sanitize_part_title）
 pub fn add_video_opts(
     conn: &Connection,
     client: &mut BiliClient,
@@ -1096,8 +1098,14 @@ pub fn add_video_opts(
     pid: i64,
     bind_source: bool,
     src_url: Option<&str>,
+    total_title: bool,
 ) -> Result<(bool, i64), String> {
-    let (_, pages) = client.video_pages(bvid)?;
+    let (base_title, mut pages) = client.video_pages(bvid)?;
+    if total_title {
+        for a in pages.iter_mut() {
+            a.title = format!("{base_title} · P{}", a.page);
+        }
+    }
     if bind_source {
         let _ = conn.execute(
             "UPDATE bili_playlists SET src_bvid=?1, src_url=COALESCE(?2, src_url), subscribed=1, updated_at=?3

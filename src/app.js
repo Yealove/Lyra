@@ -3319,12 +3319,16 @@ async function biliAddGo(targetPid) {
       <div class="bili-pv">
         ${pv.cover ? `<img src="${pv.cover}" referrerpolicy="no-referrer">` : ''}
         <div style="flex:1;min-width:0"><b>${esc(pv.name)}</b><div class="muted" style="font-size:12px;margin-top:2px"><span class="pv-kind">${pv.pages > 1 ? '分P视频' : '单视频'}</span>${pv.pages > 1 ? `${pv.pages} 个分 P · 每个 P 独立成曲 · 总时长 ` : '时长 '}${fmt(pv.duration)}${pv.upper ? ' · UP：' + esc(pv.upper) : ''}</div></div>
-      </div>`;
+      </div>
+      ${pv.pages > 1 ? `<div class="field" style="margin-top:10px"><label>曲目标题</label>
+        <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-top:4px"><input type="radio" name="mBiliPm" value="part" checked>分 P 名（UP 未填名的时间戳自动用总标题）</label>
+        <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-top:4px"><input type="radio" name="mBiliPm" value="total">视频总标题 · P 序号</label></div>` : ''}`;
+    const partMode = () => document.querySelector('input[name="mBiliPm"]:checked')?.value || 'part';
     if (targetPid) {
       btn.textContent = '加入当前歌单'; btn.disabled = false;
       btn.onclick = async () => {
         try {
-          const r = await invoke('bili_add_video', { url, pid: targetPid, bindSource: false });
+          const r = await invoke('bili_add_video', { url, pid: targetPid, bindSource: false, partMode: partMode() });
           closeModal();
           toast(r.added ? '已加入歌单' : '已在歌单中（不重复加入）', r.added ? 'ok' : 'info');
           refresh(); if (state.view === 'online') loadOnlineView();
@@ -3345,7 +3349,7 @@ async function biliAddGo(targetPid) {
           const isNew = v === 'new';
           const pid = isNew ? await invoke('bili_create_playlist', { name: customName }) : Number(v);
           // 新建 → 该歌单即此视频来源（可订阅分P追更）；加入已有混合歌单 → 不登记
-          const r = await invoke('bili_add_video', { url, pid, bindSource: isNew });
+          const r = await invoke('bili_add_video', { url, pid, bindSource: isNew, partMode: partMode() });
           closeModal();
           toast(r.added ? '已加入歌单' : '已在歌单中（不重复加入）', r.added ? 'ok' : 'info');
           await refresh();
