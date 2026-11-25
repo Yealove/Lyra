@@ -258,15 +258,18 @@ impl BiliClient {
         }
         let list = pages
             .iter()
-            .map(|p| Archive {
-                bvid: base.bvid.clone(),
-                title: p["part"].as_str().unwrap_or(&base.title).to_string(),
-                duration: p["duration"].as_f64().unwrap_or(base.duration),
-                cover: base.cover.clone(),
-                upper: upper.clone(),
-                cid: p["cid"].as_i64().unwrap_or(0),
-                pubdate: base.pubdate,
-                page: p["page"].as_i64().unwrap_or(1),
+            .map(|p| {
+                let page = p["page"].as_i64().unwrap_or(1);
+                Archive {
+                    bvid: base.bvid.clone(),
+                    title: sanitize_part_title(p["part"].as_str().unwrap_or(""), &base.title, page),
+                    duration: p["duration"].as_f64().unwrap_or(base.duration),
+                    cover: base.cover.clone(),
+                    upper: upper.clone(),
+                    cid: p["cid"].as_i64().unwrap_or(0),
+                    pubdate: base.pubdate,
+                    page,
+                }
             })
             .collect();
         Ok((base.title, list))
@@ -534,6 +537,17 @@ fn archive_from_json(a: &serde_json::Value) -> Option<Archive> {
         pubdate: a["pubdate"].as_i64(),
         page: 1,
     })
+}
+
+/// 分 P 名净化：UP 未填分 P 名时 B 站默认塞时间戳数字（实测 part="1675529497"）——
+/// 空或全数字（≥6 位，时间戳特征）回退「视频总标题 · P{序号}」，否则原样
+fn sanitize_part_title(part: &str, base_title: &str, page: i64) -> String {
+    let t = part.trim();
+    if t.is_empty() || (t.len() >= 6 && t.chars().all(|ch| ch.is_ascii_digit())) {
+        format!("{base_title} · P{page}")
+    } else {
+        t.to_string()
+    }
 }
 
 // ================= WBI 签名 + 视频搜索辅助 =================
@@ -1394,6 +1408,18 @@ mod tests {
         );
     }
 
+    /// 分 P 名净化：UP 未填名时 B 站塞时间戳数字 → 回退「总标题 · P序号」
+    #[test]
+    fn part_title_sanitize() {
+        const BASE: &str = "跨时空合唱《倒带》";
+        assert_eq!(sanitize_part_title("《倒带》", BASE, 1), "《倒带》");
+        assert_eq!(sanitize_part_title("1675529497", BASE, 2), format!("{BASE} · P2"));
+        assert_eq!(sanitize_part_title("", BASE, 3), format!("{BASE} · P3"));
+        assert_eq!(sanitize_part_title("  ", BASE, 4), format!("{BASE} · P4"));
+        // 短数字是 UP 有意命名（如"01"），保留
+        assert_eq!(sanitize_part_title("01", BASE, 5), "01");
+    }
+
     /// 真实 WBI 搜索端到端（验证签名表/算法；w_rid 错误会 -403；
     /// 搜索接口需登录态——从应用 config.json 加载 SESSDATA）
     /// cargo test real_wbi_search -- --ignored --nocapture
@@ -1587,6 +1613,26 @@ mod tests {
         let b = resp.bytes().unwrap();
         println!("head_hex={:02x?}", &b[..32.min(b.len())]);
         println!("head_txt={}", String::from_utf8_lossy(&b));
+    }
+
+    /// 诊断：用户报告"添加完歌单标题是一串数字"的具体 URL。
+    /// cargo test diag_title -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn diag_title() {
+        let url = "https://www.bilibili.com/video/BV12u411k7Vk?spm_id_from=333.1387.favlist.content.click";
+        println!("parse_input = {:?}", parse_input(url));
+        let mut c = BiliClient::new().unwrap();
+        let bvid = match parse_input(url) {
+            Ok(BiliRef::Video { bvid }) => bvid,
+            other => { println!("非视频引用: {other:?}"); return; }
+        };
+        let (title, pages) = c.video_pages(&bvid).unwrap();
+        println!("视频总标题 = {title:?}");
+        println!("P 数 = {}", pages.len());
+        for p in pages.iter().take(5) {
+            println!("  page={} cid={} title={:?}", p.page, p.cid, p.title);
+        }
     }
 
     fn db_test_schema() -> &'static str {
