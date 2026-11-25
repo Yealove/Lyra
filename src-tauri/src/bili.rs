@@ -262,7 +262,7 @@ impl BiliClient {
                 let page = p["page"].as_i64().unwrap_or(1);
                 Archive {
                     bvid: base.bvid.clone(),
-                    title: sanitize_part_title(p["part"].as_str().unwrap_or(""), &base.title, page),
+                    title: sanitize_part_title(p["part"].as_str().unwrap_or(""), &base.title),
                     duration: p["duration"].as_f64().unwrap_or(base.duration),
                     cover: base.cover.clone(),
                     upper: upper.clone(),
@@ -540,11 +540,11 @@ fn archive_from_json(a: &serde_json::Value) -> Option<Archive> {
 }
 
 /// 分 P 名净化：UP 未填分 P 名时 B 站默认塞时间戳数字（实测 part="1675529497"）——
-/// 空或全数字（≥6 位，时间戳特征）回退「视频总标题 · P{序号}」，否则原样
-fn sanitize_part_title(part: &str, base_title: &str, page: i64) -> String {
+/// 空或全数字（≥6 位，时间戳特征）直接用视频总标题，否则原样
+fn sanitize_part_title(part: &str, base_title: &str) -> String {
     let t = part.trim();
     if t.is_empty() || (t.len() >= 6 && t.chars().all(|ch| ch.is_ascii_digit())) {
-        format!("{base_title} · P{page}")
+        base_title.to_string()
     } else {
         t.to_string()
     }
@@ -1084,13 +1084,11 @@ pub fn import_season(
 /// 添加单个视频：分 P 视频每个 P 独立成曲（音乐 UP 常用分 P 发专辑）。
 /// 返回 (是否有新增, 首个新曲 tid)
 pub fn add_video(conn: &Connection, client: &mut BiliClient, bvid: &str, pid: i64) -> Result<(bool, i64), String> {
-    add_video_opts(conn, client, bvid, pid, false, None, false)
+    add_video_opts(conn, client, bvid, pid, false, None)
 }
 
 /// bind_source=true：该歌单是为这个视频新建的 → 登记来源（分P追更）；
-/// 手动新建的「在线歌单」里拼不同视频时用 false（混合歌单，不登记不订阅）。
-/// total_title=true：曲目标题用「视频总标题 · P序号」（用户在添加弹窗选择），
-/// 否则用分 P 名（UP 未填名的时间戳数字自动净化，见 sanitize_part_title）
+/// 手动新建的「在线歌单」里拼不同视频时用 false（混合歌单，不登记不订阅）
 pub fn add_video_opts(
     conn: &Connection,
     client: &mut BiliClient,
@@ -1098,14 +1096,8 @@ pub fn add_video_opts(
     pid: i64,
     bind_source: bool,
     src_url: Option<&str>,
-    total_title: bool,
 ) -> Result<(bool, i64), String> {
-    let (base_title, mut pages) = client.video_pages(bvid)?;
-    if total_title {
-        for a in pages.iter_mut() {
-            a.title = format!("{base_title} · P{}", a.page);
-        }
-    }
+    let (_, pages) = client.video_pages(bvid)?;
     if bind_source {
         let _ = conn.execute(
             "UPDATE bili_playlists SET src_bvid=?1, src_url=COALESCE(?2, src_url), subscribed=1, updated_at=?3
@@ -1416,16 +1408,16 @@ mod tests {
         );
     }
 
-    /// 分 P 名净化：UP 未填名时 B 站塞时间戳数字 → 回退「总标题 · P序号」
+    /// 分 P 名净化：UP 未填名时 B 站塞时间戳数字 → 直接用视频总标题
     #[test]
     fn part_title_sanitize() {
         const BASE: &str = "跨时空合唱《倒带》";
-        assert_eq!(sanitize_part_title("《倒带》", BASE, 1), "《倒带》");
-        assert_eq!(sanitize_part_title("1675529497", BASE, 2), format!("{BASE} · P2"));
-        assert_eq!(sanitize_part_title("", BASE, 3), format!("{BASE} · P3"));
-        assert_eq!(sanitize_part_title("  ", BASE, 4), format!("{BASE} · P4"));
+        assert_eq!(sanitize_part_title("《倒带》", BASE), "《倒带》");
+        assert_eq!(sanitize_part_title("1675529497", BASE), BASE);
+        assert_eq!(sanitize_part_title("", BASE), BASE);
+        assert_eq!(sanitize_part_title("  ", BASE), BASE);
         // 短数字是 UP 有意命名（如"01"），保留
-        assert_eq!(sanitize_part_title("01", BASE, 5), "01");
+        assert_eq!(sanitize_part_title("01", BASE), "01");
     }
 
     /// 真实 WBI 搜索端到端（验证签名表/算法；w_rid 错误会 -403；
