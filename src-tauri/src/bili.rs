@@ -244,15 +244,24 @@ impl BiliClient {
 
     /// 分 P 完整列表（每个 P 独立曲目：音乐 UP 常用分 P 发专辑）。
     /// 返回 (视频总标题, 各 P 列表)——预览用总标题，展开成曲用各 P 的 part 名。
-    /// 单 P 视频返回 1 条（title 即视频标题）
+    /// 单 P 视频返回 1 条：**标题用视频总标题**——B 站对单 P 也返回 pages 数组，
+    /// 但 part 名可能是导出文件名（实测"画沙4K有字-muxed"），而非 UP 刻意命名
     pub fn video_pages(&mut self, bvid: &str) -> Result<(String, Vec<Archive>), String> {
         let data = self.get_json(&format!("{API}/x/web-interface/view?bvid={bvid}"))?;
         let base = archive_from_json(&data).ok_or("视频信息解析失败")?;
         let upper = data["owner"]["name"].as_str().map(|s| s.to_string());
         let pages = data["pages"].as_array().cloned().unwrap_or_default();
-        if pages.is_empty() {
+        if pages.len() <= 1 {
             let mut a = base.clone();
-            a.cid = data["cid"].as_i64().unwrap_or(0);
+            let p0 = pages.first();
+            a.cid = p0
+                .and_then(|p| p["cid"].as_i64())
+                .or_else(|| data["cid"].as_i64())
+                .unwrap_or(0);
+            a.duration = p0
+                .and_then(|p| p["duration"].as_f64())
+                .filter(|d| *d > 0.0)
+                .unwrap_or(base.duration);
             a.upper = upper;
             return Ok((base.title, vec![a]));
         }
@@ -1623,23 +1632,18 @@ mod tests {
         println!("head_txt={}", String::from_utf8_lossy(&b));
     }
 
-    /// 诊断：用户报告"添加完歌单标题是一串数字"的具体 URL。
+    /// 诊断：分 P 标题形态体检（单 P=总标题 / 多 P=part 名净化，两个真实样本）
     /// cargo test diag_title -- --ignored --nocapture
     #[test]
     #[ignore]
     fn diag_title() {
-        let url = "https://www.bilibili.com/video/BV12u411k7Vk?spm_id_from=333.1387.favlist.content.click";
-        println!("parse_input = {:?}", parse_input(url));
         let mut c = BiliClient::new().unwrap();
-        let bvid = match parse_input(url) {
-            Ok(BiliRef::Video { bvid }) => bvid,
-            other => { println!("非视频引用: {other:?}"); return; }
-        };
-        let (title, pages) = c.video_pages(&bvid).unwrap();
-        println!("视频总标题 = {title:?}");
-        println!("P 数 = {}", pages.len());
-        for p in pages.iter().take(5) {
-            println!("  page={} cid={} title={:?}", p.page, p.cid, p.title);
+        for bvid in ["BV19t4y1X7LJ", "BV12u411k7Vk"] {
+            let (title, pages) = c.video_pages(bvid).unwrap();
+            println!("== {bvid} 总标题 = {title:?} P 数 = {}", pages.len());
+            for p in pages.iter().take(8) {
+                println!("  page={} cid={} title={:?}", p.page, p.cid, p.title);
+            }
         }
     }
 
