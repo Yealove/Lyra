@@ -3315,11 +3315,19 @@ async function biliAddGo(targetPid) {
     };
   } else {
     // 单视频：指定歌单直接加入；否则弹选择
-    // 多 P 且分 P 名与总标题不同：让用户按标题名直接选曲目标题（分 P 名 / 视频总标题）
+    // 多 P 且分 P 名与总标题不同：让用户按标题名直接选曲目标题（分 P 名 / 视频总标题）。
+    // 注意不能用 .field 容器——其 input{width:100%} 会把 radio 拉满行、标题挤成零宽
     const pmRadio = (pv.pages > 1 && pv.partSample && pv.partSample !== pv.name) ? `
-      <div class="field" style="margin-top:10px"><label>曲目标题</label>
-        <label style="display:flex;gap:7px;align-items:center;font-size:13px;margin-top:4px;min-width:0"><input type="radio" name="mBiliPm" value="part" checked style="flex:none"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(pv.partSample)}</span></label>
-        <label style="display:flex;gap:7px;align-items:center;font-size:13px;margin-top:4px;min-width:0"><input type="radio" name="mBiliPm" value="total" style="flex:none"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(pv.name)}</span></label>
+      <div style="margin-top:10px">
+        <div style="font-size:12px;color:var(--tx2);margin-bottom:6px">曲目标题</div>
+        <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:5px;min-width:0;cursor:pointer">
+          <input type="radio" name="mBiliPm" value="part" checked style="flex:none;width:auto;margin:0">
+          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(pv.partSample)}</span>
+        </label>
+        <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:5px;min-width:0;cursor:pointer">
+          <input type="radio" name="mBiliPm" value="total" style="flex:none;width:auto;margin:0">
+          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(pv.name)}</span>
+        </label>
       </div>` : '';
     const partMode = () => document.querySelector('input[name="mBiliPm"]:checked')?.value || 'part';
     box.innerHTML = `
