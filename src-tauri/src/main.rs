@@ -1647,13 +1647,20 @@ fn bili_import_season(
         return Err("不是合集链接".into());
     };
     let db_path = db::db_path(&app);
+    // 弹窗传来的歌单名（预览默认值=合集名，用户可改）——新建歌单必须优先用它。
+    // 此前忽略 name 恒用现场重取的合集 meta.name：弹窗里改过名不生效，
+    // 即"添加的标题不是预览时的标题"的根因
+    let effective_name = name
+        .clone()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let pid = match target_pid {
         Some(p) => p,
         None => {
             let conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
             let mut client = bili::BiliClient::new()?;
             let meta = client.season_meta_only(mid, season_id)?;
-            let pid = bili::create_playlist(&conn, &meta.name)?;
+            let pid = bili::create_playlist(&conn, effective_name.as_deref().unwrap_or(&meta.name))?;
             conn.execute(
                 "UPDATE bili_playlists SET cover=?1, mid=?2, season_id=?3, src_url=?7, subscribed=?4, updated_at=?5 WHERE id=?6",
                 rusqlite::params![meta.cover, mid, season_id, subscribe as i64, bili_now(), pid, url],
