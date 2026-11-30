@@ -39,5 +39,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZFQTZBOTZGMDlGOTkyRkEKUldUNmt2a0piNm1tYnVhdXlNakNSdCsvd2lxZG9hS2hVNS9rcWZpazlUenFiL0t5TmR5U1l5M0EK",
+      "endpoints": [
+        "https://github.com/Yealove/Lyra/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

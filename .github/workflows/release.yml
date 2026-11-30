@@ -74,6 +74,9 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 更新包签名（minisign）：公钥在 tauri.conf.json 的 plugins.updater.pubkey
+          # 私钥只在仓库 secret 与本机 ~/.tauri/lyra-updater.key，丢失即无法再发自动更新
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
           # 仅标签构建创建/关联 Release；手动触发（workflow_dispatch）只构建不发布
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
@@ -81,7 +84,8 @@ jobs:
           releaseBody: '见 Release Notes。macOS 首次打开：右键 → 打开（未签名构建）。'
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+          # createUpdaterArtifacts 只在 CI 开：本地 npm run build 没有私钥也能正常打包
+          args: ${{ matrix.target && format('--target {0}', matrix.target) || '' }} --config src-tauri/tauri.updater.conf.json
           # productName=好好听歌（中文）时 GitHub 会剥离资产名中的非 ASCII 字符
           # （v0.1.1/v0.1.4 实测丢前缀），用官方 pattern 强制 ASCII 命名：
           # [ext] 自带前导点；[_setup] 仅 NSIS 生效。

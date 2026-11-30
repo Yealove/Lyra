@@ -18,6 +18,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["unstable", "protocol-asset", "tray-icon"] }
 tauri-plugin-dialog = "2"
+# 应用内自动更新：签名校验 + 下载安装（CI 产 latest.json，见 RELEASING.md）
+tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rodio = { version = "0.20", features = ["symphonia-all", "symphonia-alac"] }

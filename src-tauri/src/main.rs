@@ -696,6 +696,9 @@ fn artist_cached_imgs(db: State<'_, Mutex<Db>>) -> std::collections::HashMap<Str
     m
 }
 
+/// 发布页（更新回退 / 数据库版本过新时跳转）
+const RELEASES_URL: &str = "https://github.com/Yealove/Lyra/releases";
+
 /// 用系统默认浏览器打开外链
 #[tauri::command]
 fn open_external(url: String) {
@@ -751,6 +754,49 @@ async fn check_update(app: AppHandle) -> Result<serde_json::Value, String> {
         "url": resp["html_url"].as_str().unwrap_or(""),
         "published_at": resp["published_at"].as_str().unwrap_or(""),
     }))
+}
+
+/// 应用内更新：查 latest.json → 下载 → minisign 验签 → 安装。
+/// 进度走 update-progress 事件；macOS/Linux 安装完成后由前端调 restart_app 重启
+/// （Windows 由 NSIS 安装器接管，进程会直接退出，命令可能不返回）。
+/// 首次带 updater 的版本仍要手动安装；此前版本没有该能力。
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<String, String> {
+    use tauri_plugin_updater::UpdaterExt;
+
+    let updater = app.updater().map_err(|e| format!("更新器不可用: {e}"))?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| format!("检查更新失败: {e}"))?
+        .ok_or_else(|| "已是最新版本".to_string())?;
+    let version = update.version.clone();
+    let mut downloaded: u64 = 0;
+    let mut total: u64 = 0;
+    update
+        .download_and_install(
+            |chunk, content_len| {
+                downloaded += chunk as u64;
+                if let Some(t) = content_len {
+                    total = t;
+                }
+                let _ = app.emit(
+                    "update-progress",
+                    serde_json::json!({ "downloaded": downloaded, "total": total }),
+                );
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("下载或安装失败: {e}"))?;
+    let _ = app.emit("update-installed", serde_json::json!({ "version": version }));
+    Ok(version)
+}
+
+/// 重启进新版本（更新安装完成后由前端触发）
+#[tauri::command]
+fn restart_app(app: AppHandle) {
+    app.restart();
 }
 
 #[tauri::command]
@@ -4830,6 +4876,7 @@ fn main() {
                 .ok();
         })
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
             // 后台播放（设置 → 功能开关，默认关）：开启时点关闭钮 = 隐藏窗口继续播放
             // （Tauri v2 默认窗口全关即退出，Win/macOS/Linux 桌面惯例不同）。拦截 CloseRequested
@@ -4878,15 +4925,24 @@ fn main() {
                         .parent()
                         .map(|p| p.display().to_string())
                         .unwrap_or_default();
-                    // 原生错误弹窗（关闭对话框即退出；60s 兜底防对话框系统异常）
-                    use tauri_plugin_dialog::DialogExt;
+                    // 原生错误弹窗：可直接开下载页；关闭对话框即退出（60s 兜底防对话框系统异常）
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
                     app.dialog()
                         .message(format!(
-                            "{e}\n\n数据目录：{dir}\n备份目录：{dir}/backups\n\n应用即将退出。"
+                            "{e}\n\n数据目录：{dir}\n备份目录：{dir}/backups\n\n新版下载页：{RELEASES_URL}"
                         ))
                         .title("数据库初始化失败")
                         .kind(tauri_plugin_dialog::MessageDialogKind::Error)
-                        .show(|_| std::process::exit(1));
+                        .buttons(MessageDialogButtons::OkCancelCustom(
+                            "打开下载页".into(),
+                            "退出".into(),
+                        ))
+                        .show(|open_page| {
+                            if open_page {
+                                open_external(RELEASES_URL.to_string());
+                            }
+                            std::process::exit(1);
+                        });
                     std::thread::spawn(|| {
                         std::thread::sleep(std::time::Duration::from_secs(60));
                         std::process::exit(1);
@@ -5254,6 +5310,8 @@ fn main() {
             artist_cached_imgs,
             open_external,
             check_update,
+            install_update,
+            restart_app,
             get_keys,
             set_key,
             get_config,

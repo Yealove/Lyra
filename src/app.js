@@ -4483,9 +4483,11 @@ async function copyText(s) {
     } catch { return false; }
   }
 }
-/* ================= 版本更新检测（GitHub Release，检测提醒，不自动安装） ================= */
+/* ================= 版本更新（GitHub Release 检测 + 应用内下载安装） ================= */
 const openExternal = url => invoke('open_external', { url });
 let updChecking = false;
+let updInstalling = false;
+let updLastUrl = '';
 async function checkUpdate(manual, btn) {
   if (updChecking) return;
   updChecking = true;
@@ -4497,7 +4499,8 @@ async function checkUpdate(manual, btn) {
     const r = await invoke('check_update');
     if (r.has_update) {
       const v = 'v' + r.latest;
-      if (manual) setRow(`<span style="color:var(--ok)">发现新版本 ${esc(v)}（当前 v${esc(r.current)}）</span> <button class="btn sm" onclick="openExternal('${r.url}')">查看发布页</button>`);
+      updLastUrl = r.url || '';
+      if (manual) setRow(`<span style="color:var(--ok)">发现新版本 ${esc(v)}（当前 v${esc(r.current)}）</span> <button class="btn sm" onclick="installUpdate(this)">下载并安装</button> <button class="btn sm" onclick="openExternal('${r.url}')">发布页</button>`);
       // 静默发现新版：toast 提示 +「查看」跳转发布页（sticky 常驻，✕ 可关闭）
       else toast(`发现新版本 ${v}`, 'info', { sticky: true, action: { label: '查看', fn: () => openExternal(r.url) } });
     } else if (manual) setRow(`<span class="muted">已是最新版本（v${esc(r.current)}）</span>`);
@@ -4509,6 +4512,37 @@ async function checkUpdate(manual, btn) {
   localStorage.setItem('lyra.updateCheck', String(Date.now()));
   if (btn) { btn.disabled = false; btn.textContent = btn.dataset.old || '检查更新'; }
   updChecking = false;
+}
+
+/* 应用内更新：经 tauri-plugin-updater 下载 latest.json 指向的包 → minisign 验签 → 安装 → 重启。
+   进度由后端 update-progress 事件推送；Windows 安装器会自行接管并退出进程。 */
+async function installUpdate(btn) {
+  if (updInstalling) return;
+  updInstalling = true;
+  const row = document.getElementById('updResult');
+  const setRow = html => { if (row) row.innerHTML = html; };
+  if (btn) { btn.disabled = true; btn.textContent = '下载中…'; }
+  setRow('<span class="muted">准备下载更新…</span>');
+  let unlisten = null;
+  try {
+    unlisten = await listen('update-progress', e => {
+      const { downloaded = 0, total = 0 } = e.payload || {};
+      const pct = total ? Math.min(100, Math.round(downloaded * 100 / total)) : null;
+      const size = (downloaded / 1048576).toFixed(1) + ' MB';
+      setRow(`<span class="muted">正在下载更新 ${pct != null ? pct + '%' : size}…</span>`);
+    });
+    const v = await invoke('install_update');
+    setRow(`<span style="color:var(--ok)">已安装 v${esc(v)}，正在重启…</span>`);
+    setTimeout(() => invoke('restart_app'), 800);
+  } catch (e) {
+    setRow(`<span class="muted">自动更新失败：${esc(String(e))}</span>
+      <button class="btn sm" onclick="installUpdate(this)">重试</button>
+      ${updLastUrl ? `<button class="btn sm" onclick="openExternal('${updLastUrl}')">手动下载</button>` : ''}`);
+    if (btn) { btn.disabled = false; btn.textContent = '下载并安装'; }
+  } finally {
+    if (unlisten) unlisten();
+    updInstalling = false;
+  }
 }
 
 function toast(msg, type, opts = {}) {
