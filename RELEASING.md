@@ -87,7 +87,7 @@ Lyra_X.Y.Z_x86_64.rpm
 
 ## 5. 写 Notes 并发布
 
-标题由 workflow 固定为 `好好听歌 vX.Y.Z`，不用改。Notes 三段式（沿用 v0.1.6 起的格式）：`## 更新内容` → `## 下载` → 未签名说明。
+标题由 workflow 固定为 `好好听歌 vX.Y.Z`，不用改。Notes 四段式：`## 更新内容` → `## 下载` → `## 安装说明（安装包未签名）`。安装说明是固定段落（macOS 右键打开 / `xattr` 解除隔离、Windows SmartScreen），每版照抄，只改文件名里的版本号。
 
 ```bash
 cat > /tmp/lyra-X.Y.Z.md <<'EOF'
@@ -111,7 +111,29 @@ cat > /tmp/lyra-X.Y.Z.md <<'EOF'
 | Windows | `Lyra_X.Y.Z_x64_setup.exe`（推荐）或 `Lyra_X.Y.Z_x64.msi` |
 | Linux | `Lyra_X.Y.Z_amd64.AppImage` / `.deb` / `.rpm` |
 
-> 安装包未做代码签名，macOS 首次打开需右键 → 打开，Windows SmartScreen 提示点「仍要运行」。
+## 安装说明（安装包未签名）
+
+安装包没有 Apple / Microsoft 代码签名，首次安装会被系统拦一下，属正常现象。
+
+### macOS
+
+1. 打开 `.dmg`，把「好好听歌」拖进「应用程序」。
+2. 首次启动若提示“无法打开，因为无法验证开发者”：右键（或按住 Control 点击）应用 → 打开 → 再确认「打开」；也可以到 系统设置 → 隐私与安全性 → 仍要打开。
+3. 若仍被拦截（从浏览器下载的文件带隔离标记），先退出应用，然后在终端执行（需要管理员密码；路径按实际安装位置修改，中文和空格必须加引号）：
+
+```bash
+sudo xattr -r -d com.apple.quarantine "/Applications/好好听歌.app"
+```
+
+再启动即可。
+
+### Windows
+
+1. 运行 `Lyra_X.Y.Z_x64_setup.exe`（推荐）或 `.msi`；出现用户账户控制（UAC）提示选「是」。
+2. 出现「Windows 已保护你的电脑」（SmartScreen）：点「更多信息」→「仍要运行」。
+3. 若没有「仍要运行」按钮（被直接拦下）：右键安装包 → 属性 → 勾选「解除锁定」→ 确定，再运行。
+
+> 以上都是系统对未签名程序的提示，不影响应用内容。应用内更新的安装包另有 minisign 签名校验，下载损坏或被篡改会直接拒绝安装。
 EOF
 
 gh release edit vX.Y.Z --notes-file /tmp/lyra-X.Y.Z.md --draft=false --latest
