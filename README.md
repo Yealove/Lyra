@@ -62,6 +62,8 @@ npm run build      # 发布构建（macOS：.app + .dmg）
 
 需要 Rust（stable）与 Node.js（18+）。
 
+发版见 [RELEASING.md](RELEASING.md)（打 `v*` 标签 → CI 构建 → `gh release edit` 转正式版）。
+
 ## 结构
 
 ```

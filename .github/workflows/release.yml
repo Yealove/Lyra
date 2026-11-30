@@ -10,7 +10,27 @@ permissions:
   contents: write
 
 jobs:
+  # 先由单个 job 建好草稿：tauri-action 在 4 个 build job 里各自"找不到就建"，
+  # 同一秒起跑会各建一个同 tag 草稿（v0.2.0 实测：mac 一个、linux+win 一个，
+  # 资产被劈成 4+5）。prepare 建完后 build 只会往上追加，不再并发创建。
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 创建草稿 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 幂等：同一 tag 重跑时草稿可能已存在
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" \
+                 --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+                 --title "好好听歌 $GITHUB_REF_NAME" \
+                 --notes '见 Release Notes。macOS 首次打开：右键 → 打开（未签名构建）。'
+
   build:
+    # prepare 在 workflow_dispatch 时跳过步骤但仍算成功，build 照常跑
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
