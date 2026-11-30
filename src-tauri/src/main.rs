@@ -4874,10 +4874,16 @@ fn main() {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("[db] 初始化/升级失败: {e}");
+                    let dir = db::db_path(app.handle())
+                        .parent()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
                     // 原生错误弹窗（关闭对话框即退出；60s 兜底防对话框系统异常）
                     use tauri_plugin_dialog::DialogExt;
                     app.dialog()
-                        .message(format!("{e}\n\n应用即将退出。库文件未改动（或已留迁移前快照于 backups/）。"))
+                        .message(format!(
+                            "{e}\n\n数据目录：{dir}\n备份目录：{dir}/backups\n\n应用即将退出。"
+                        ))
                         .title("数据库初始化失败")
                         .kind(tauri_plugin_dialog::MessageDialogKind::Error)
                         .show(|_| std::process::exit(1));

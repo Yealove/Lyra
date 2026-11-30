@@ -68,6 +68,9 @@ pub fn open(path: &PathBuf) -> Result<Connection, String> {
     // 全新库（文件不存在）无需迁移前快照——没有可丢的数据，SCHEMA 直接建最新结构
     let is_new = !path.exists();
     let conn = Connection::open(path).map_err(|e| format!("打开数据库失败: {e}"))?;
+    // 降级保护必须最先执行：旧版程序打开新版库时，PRAGMA / SCHEMA / 补列一行都不能跑，
+    // 否则"拒绝打开"之前结构已被旧版改过（实测顺序反了：SCHEMA 与 legacy_baseline 先于检查）
+    ensure_supported_version(&conn, DB_VERSION)?;
     conn.pragma_update(None, "journal_mode", "WAL").ok();
     conn.pragma_update(None, "foreign_keys", "ON").ok();
     conn.execute_batch(SCHEMA).map_err(|e| format!("初始化表结构失败: {e}"))?;
@@ -237,6 +240,26 @@ fn run_migrations(conn: &Connection, db_path: Option<&PathBuf>) -> Result<(), St
     run_migrations_with(conn, db_path.map(|p| p as &std::path::Path), MIGRATIONS, DB_VERSION)
 }
 
+/// 降级保护：库结构版本高于程序支持 → 拒绝打开。
+/// 必须在任何 PRAGMA / DDL / 补列之前调用（见 `open`）：旧版程序遇到新版库时
+/// 一行都不写；run_migrations_with 内部再查一次只是防御（注入版本、直接测试）。
+fn ensure_supported_version(conn: &Connection, db_ver: i64) -> Result<(), String> {
+    let v: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| format!("读取 user_version 失败: {e}"))?;
+    if v <= db_ver {
+        return Ok(());
+    }
+    Err(format!(
+        "数据库版本（v{v}）高于当前程序支持的版本（v{db_ver}），\n\
+         可能正在用旧版程序打开新版数据。\n\
+         请先升级好好听歌后再启动，以免数据损坏。\n\n\
+         如确需继续用旧版：退出后把数据目录里的 lyra.db 移走，用空库重新扫描曲库\n\
+         （歌单 / 播放历史会丢）；或用 backups/ 下的迁移前快照替换\n\
+         （只含升级前的数据，升级后的改动会丢）。"
+    ))
+}
+
 /// 版本化迁移执行器：
 /// - 降级保护：库版本高于程序支持 → 拒绝打开（防旧版程序写坏新库）
 /// - v < 目标版本时先做迁移前快照（VACUUM INTO，保留最近一份）
@@ -252,13 +275,7 @@ fn run_migrations_with(
     let mut v: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|e| format!("读取 user_version 失败: {e}"))?;
-    if v > db_ver {
-        return Err(format!(
-            "数据库版本（v{v}）高于当前程序支持的版本（v{db_ver}），\n\
-             可能正在用旧版程序打开新版数据。\n\
-             请先升级好好听歌后再启动，以免数据损坏。"
-        ));
-    }
+    ensure_supported_version(conn, db_ver)?;
     if v < db_ver {
         if let Some(p) = db_path {
             snapshot_before_migration(conn, p, v)?;
@@ -1439,16 +1456,24 @@ mod migrate_tests {
         cleanup(&p);
     }
 
-    /// 降级保护：库版本高于程序支持 → 拒绝打开
+    /// 降级保护：库版本高于程序支持 → 拒绝打开，且不执行 SCHEMA / 补列
     #[test]
     fn downgrade_rejected() {
         let p = tmp_db("down");
         {
             let conn = open(&p).unwrap();
+            // 制造"旧版程序先建表再拒绝"可观测的证据：删掉一张 SCHEMA 会重建的表
+            conn.execute_batch("DROP TABLE scan_roots").unwrap();
             conn.execute_batch(&format!("PRAGMA user_version={}", DB_VERSION + 1)).unwrap();
         }
         let err = open(&p).unwrap_err();
         assert!(err.contains("升级"), "文案应引导升级：{err}");
+        let conn = Connection::open(&p).unwrap();
+        assert_eq!(user_version(&conn), DB_VERSION + 1, "拒绝打开不应改版本");
+        assert!(
+            !table_exists(&conn, "scan_roots"),
+            "拒绝打开应发生在 SCHEMA 之前，旧版程序不能先改结构再退出"
+        );
         cleanup(&p);
     }
 
