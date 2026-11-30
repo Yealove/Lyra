@@ -51,7 +51,7 @@ Tauri 2 + Rust 音频引擎，前端原生 HTML/CSS/JS（无构建链）。
 
 **维护**
 - 全量备份 / 恢复（zip）+ 操作级自动备份（封面 / 歌手 / 歌词 / 翻译触发，保留 10 份，记录操作对象）
-- 应用内更新：检查 → 下载 → 验签 → 重启（Windows NSIS / macOS / Linux AppImage）
+- 应用内更新：检查 → 下载 → minisign 验签 → 重启（Windows / macOS / Linux，按安装包类型匹配）
 - 封面缓存清理（孤儿文件回收）
 
 ## 运行

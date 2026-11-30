@@ -79,7 +79,7 @@ Lyra_X.Y.Z_x64_setup.exe
 Lyra_X.Y.Z_x86_64.rpm
 ```
 
-自动更新相关（从带 updater 的版本起）：每个可自动更新的平台各一个 `.sig`（macOS 两个 `.app.tar.gz`、Windows `_setup.exe`、Linux `.AppImage`），外加更新清单 `latest.json`，合计 14 个左右。`.sig` 命名跟随安装包，以实际产出为准。**缺 `latest.json` 或 `.sig` 就是签名密钥没生效——自动更新全失效，必须停下来查，不能发布。**
+自动更新相关（从带 updater 的版本起）：每个可更新安装包一个 `.sig`——7 个（两个 `.app.tar.gz`、`_setup.exe`、`.msi`、`.AppImage`、`.deb`、`.rpm`；`.dmg` 不签），外加更新清单 `latest.json`，合计 **17 个**（v0.3.0 实测）。`.sig` 命名跟随安装包。**缺 `latest.json` 或 `.sig` 就是签名密钥没生效——自动更新全失效，必须停下来查，不能发布。**
 
 若 `gh api 'repos/OWNER/REPO/releases?per_page=5'` 看到**两个同 tag 的草稿**（v0.2.0 踩过，资产被劈成 4+5）：4 个 build job 同一秒"找不到就建"的竞态，已由 `prepare` job 消除。补救：从少资产的那个草稿逐个下载缺的文件（`gh api repos/OWNER/REPO/releases/assets/<id> -H "Accept: application/octet-stream" > 文件`），`gh api -X DELETE repos/OWNER/REPO/releases/<id>` 删掉它，再 `gh release upload <tag> <文件>` 传到保留的草稿，最后核对全部资产（安装包 + `.sig` + `latest.json`）。
 
@@ -130,7 +130,7 @@ gh release view vX.Y.Z --json name,isDraft,isPrerelease,assets \
   -q '{name,isDraft,isPrerelease,n:(.assets|length)}'
 ```
 
-期望 `isDraft=false`、`isPrerelease=false`，资产数 14 左右且含 `latest.json`；`gh release list` 里该版本为 `Latest`（`--latest` 决定 `releases/latest/download/latest.json` 指向哪一版，自动更新全靠它）。
+期望 `isDraft=false`、`isPrerelease=false`，资产数 17 且含 `latest.json`；`gh release list` 里该版本为 `Latest`（`--latest` 决定 `releases/latest/download/latest.json` 指向哪一版，自动更新全靠它）。
 
 安装包验证（可选，只在一台机器上抽测）：安装后「关于」显示新版本，曲库正常打开（数据库迁移成功、无报错弹窗）。
 
@@ -161,8 +161,8 @@ gh release delete vX.Y.Z            # 彻底删除（标签保留）
 - **私钥**：本机 `~/.tauri/lyra-updater.key`（无密码）+ 仓库 secret `TAURI_SIGNING_PRIVATE_KEY`。私钥丢失 = 已装用户再也收不到自动更新，只能让所有用户手动装一次新版本，所以务必离线备份。
 - **只在 CI 签**：`src-tauri/tauri.updater.conf.json` 开 `bundle.createUpdaterArtifacts`，workflow 用 `--config` 合并。本地 `npm run build` 不受影响、不需要私钥。
 - **顺序**：`latest.json` 随 draft 一起上传，但 `releases/latest/...` 只解析**正式版**——所以构建完必须走第 5 节发布，自动更新才生效；草稿阶段的客户端仍看不到。
-- **平台限制**：Windows 走 NSIS `_setup.exe`（`_x64.msi` 不参与自动更新）；macOS 走 `.app.tar.gz`，仍受未签名/Gatekeeper 影响；Linux 只有 AppImage 能自更新，deb/rpm 需手动升级。
-- **首次**：带 updater 的第一个版本（本版之后）仍需用户手动装一次；更早的版本没有自动更新能力。
+- **安装包类型要匹配**：`latest.json` 为每种安装包各生成一个 key（`windows-x86_64-nsis` / `-msi`、`linux-x86_64-appimage` / `-deb` / `-rpm`、`darwin-*-app`），客户端按自己被打包时的类型（二进制里 `__TAURI_BUNDLE_TYPE` 标记）选对应条目——所以用户用哪种安装包装的，就继续用同种安装包更新，别中途换类型。macOS 仍受未签名/Gatekeeper 影响。
+- **首次**：v0.3.0 是第一个带 updater 的版本，用户必须手动装一次；从 v0.3.1 起才走应用内更新。
 - **轮换密钥**：换 key 等于切断旧客户端（它们公钥对不上），只能手动引导一次；非必要不换。
 
 ## 相关文件
