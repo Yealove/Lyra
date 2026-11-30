@@ -3547,10 +3547,7 @@ function seekClk(ev) {
     return;
   }
   if (state.src === 'bili') {
-    // 在线音乐 seek 暂不支持：测试证明 symphonia 层定位精确，但经
-    // rodio Decoder/Sink 封装后对 B 站 fMP4 不落地（返回成功声音不动），
-    // 重建解码器方案仍有位置错位问题。禁用拖动保证播放稳定
-    toast('在线播放暂不支持拖动进度（本地曲目/视频可拖）', 'info');
+    invoke('bili_seek', { ms: Math.round(sec * 1000) });
     return;
   }
   invoke('seek', { sec });
@@ -4272,8 +4269,11 @@ lyLines.addEventListener('scroll', () => { if (!lyAutoScrolling) lyUserScroll();
 function seekLyLine(i) {
   const ln = state.lyric && state.lyric.lines[i];
   if (!ln) return;
-  if (state.src === 'bili') { toast('在线播放暂不支持跳转', 'info'); return; }
-  invoke('seek', { sec: ln.t });
+  if (state.src === 'bili') {
+    invoke('bili_seek', { ms: Math.round(ln.t * 1000) });
+  } else {
+    invoke('seek', { sec: ln.t });
+  }
   lyUserUntil = 0;
   lyLines.classList.remove('user-scrolling');
   clearTimeout(lyUserTimer);

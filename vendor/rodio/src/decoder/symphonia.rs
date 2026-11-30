@@ -97,10 +97,14 @@ impl SymphoniaDecoder {
 
         let mut decoder = symphonia::default::get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())?;
+        // n_frames=0 是 fragmented MP4（B 站 m4s，moov 里不写总帧数）的常态：
+        // 保留它会把总时长算成 0，进而让 try_seek 把任意目标误判成"越过尾部"。
+        // 未知时长按 None 处理，交给 demuxer 自身定位
         let total_duration = stream
             .codec_params
             .time_base
             .zip(stream.codec_params.n_frames)
+            .filter(|(_, frames)| *frames > 0)
             .map(|(base, frames)| base.calc_time(frames));
 
         let mut decode_errors: usize = 0;
@@ -170,8 +174,13 @@ impl Source for SymphoniaDecoder {
 
     #[inline]
     fn total_duration(&self) -> Option<Duration> {
-        self.total_duration
-            .map(|Time { seconds, frac }| Duration::new(seconds, (1f64 / frac) as u32))
+        // LOCAL PATCH (Lyra): 上游把 Time.frac 当小数取倒数（1/frac），
+        // frac=0 时得到 u32::MAX 纳秒 = 4.29s 的假时长；frac 是秒的小数部分，
+        // 正确换算为 seconds + frac
+        self.total_duration.map(|Time { seconds, frac }| {
+            let frac = if frac.is_finite() { frac.clamp(0.0, 0.999_999_999) } else { 0.0 };
+            Duration::from_secs_f64(seconds as f64 + frac)
+        })
     }
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), source::SeekError> {
@@ -269,7 +278,9 @@ impl std::error::Error for SeekError {
 impl SymphoniaDecoder {
     /// Note frame offset must be set after
     fn refine_position(&mut self, seek_res: SeekedTo) -> Result<(), source::SeekError> {
-        let mut samples_to_pass = seek_res.required_ts - seek_res.actual_ts;
+        // 落点可能已越过目标（actual > required）：此时无需再跳过，
+        // 直接使用当前包；无符号相减会 panic（debug）或回绕成巨量（release）
+        let mut samples_to_pass = seek_res.required_ts.saturating_sub(seek_res.actual_ts);
         let packet = loop {
             let candidate = self.format.next_packet().map_err(SeekError::Refining)?;
             if candidate.dur() > samples_to_pass {

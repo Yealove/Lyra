@@ -1284,12 +1284,6 @@ fn bili_build_decoder(
         let p = bili::cache_path(app, &bvid, cid);
         p.is_file() && bili_audio::probe_file_decodes(&p)
     };
-    if cache_ok {
-        // 本地文件路径：清空流 URL 记录，防 seek 重建时误用上一首的在线流
-        if let Ok(mut g) = USED_URL.lock() {
-            *g = None;
-        }
-    }
     let dec = if cache_ok {
         let f = std::fs::File::open(bili::cache_path(app, &bvid, cid))
             .map_err(|e| format!("打开缓存失败: {e}"))?;
@@ -1332,11 +1326,7 @@ fn bili_build_decoder(
                 Err(e) => last_err = e,
             }
         }
-        let (d, used_url) = made.ok_or_else(|| format!("音频流不可用: {last_err}"))?;
-        // 记录可用 URL（绑定曲目 tid）：seek 重建解码器时复用（省一次 resolve）
-        if let Ok(mut g) = USED_URL.lock() {
-            *g = Some((tid, used_url));
-        }
+        let (d, _used_url) = made.ok_or_else(|| format!("音频流不可用: {last_err}"))?;
         d
     };
     Ok((dec, duration, title))
@@ -1444,12 +1434,7 @@ fn bili_load_and_play(
             bili_build_decoder(app, db_path, tid)?
         }
     };
-    let _ = bp.tx.send(bili_audio::BiliCmd::Play {
-        dec,
-        duration,
-        tid,
-        start_ms: 0,
-    });
+    let _ = bp.tx.send(bili_audio::BiliCmd::Play { dec, duration, tid });
     bp.cur_index.store(idx, std::sync::atomic::Ordering::Relaxed);
     // 会话恢复的起始位置：加载完成后 seek 一次（播放/暂停态均可）并清零
     let pending = bp.pending_pos_ms.swap(0, std::sync::atomic::Ordering::Relaxed);
@@ -2686,89 +2671,34 @@ async fn bili_sync_webview_cookie(app: AppHandle) -> Result<String, String> {
         .map_err(|e| e.to_string())?
 }
 
-/// 最近一次成功构造解码器所用的流 URL（seek 重建时复用）
-static USED_URL: Mutex<Option<(i64, String)>> = Mutex::new(None);
-
-/// 在线 seek：**重建解码器并定位**，而非在已消费实例上 try_seek。
-/// 原因：symphonia 层 seek 经对照测试精确（本地 File 与 HttpRangeReader
-/// 均命中目标 ts），但放在 rodio/Decoder/Sink 封装里对 B 站 fMP4 实测
-/// 不生效（返回 ok 但声音仍在原处）——新建实例 seek 是已验证可靠的路径。
+/// 在线 seek：直接让当前解码器定位（不重建解码器，无静音间隙）。
+/// 历史失败根因在 vendored rodio：fMP4 的 moov 不写总帧数（n_frames=0），
+/// 时长换算把 Time.frac 当倒数 → 假时长 4.29s，于是任意目标都被判成
+/// "越过尾部"并静默回退到头部附近（返回 Ok 但声音不跳）。已在
+/// vendor/rodio/src/decoder/symphonia.rs 修正：零帧视为时长未知，
+/// 越界判定只信任可信时长。
 #[tauri::command]
-async fn bili_seek(app: AppHandle, ms: u64) -> Result<(), String> {
-    let (tid, dur) = {
-        let bp = app.state::<BiliPlayer>();
-        (
-            bp.st.cur_tid.load(std::sync::atomic::Ordering::Relaxed),
-            bp.st.cur_duration_ms.load(std::sync::atomic::Ordering::Relaxed),
-        )
-    };
+fn bili_seek(app: AppHandle, ms: u64) -> Result<(), String> {
+    let bp = app.state::<BiliPlayer>();
+    let tid = bp.st.cur_tid.load(std::sync::atomic::Ordering::Relaxed);
     if tid < 0 {
         return Ok(());
     }
+    let dur = bp.st.cur_duration_ms.load(std::sync::atomic::Ordering::Relaxed);
     // 尾保护留 2 秒：check_ended 在 pos >= dur-600 时判定自然播完并推进下一曲，
     // 拖到时间轴最右端若落进该区间会被误判成"播完"→ 直接切歌
     let ms = if dur > 0 { ms.min(dur.saturating_sub(2000)) } else { ms.min(600_000) };
-    // 重建保护窗口：从发起 seek 到新 sink 落位全程不判播完（3s 覆盖重建耗时）
-    {
-        let bp = app.state::<BiliPlayer>();
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        bp.st
-            .seek_guard_ms
-            .store(now_ms + 3000, std::sync::atomic::Ordering::Relaxed);
-    }
-    let db = db::db_path(&app);
-    tauri::async_runtime::spawn_blocking(move || {
-        // 优先复用当前流 URL（省 resolve 网络）；否则完整构造（含缓存命中判断）
-        let mut dec: Option<rodio::Decoder<Box<dyn bili_audio::ReadSeek>>> = None;
-        // 仅当记录属于当前曲目时复用（缓存曲目走 bili_build_decoder 的本地分支）
-        if let Some(url) = USED_URL
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
-            .filter(|(u_tid, _)| *u_tid == tid)
-            .map(|(_, u)| u)
-        {
-            if let Ok(r) = bili_audio::HttpRangeReader::new(&url) {
-                if let Ok(d) = rodio::Decoder::new(Box::new(r) as Box<dyn bili_audio::ReadSeek>) {
-                    dec = Some(d);
-                }
-            }
-        }
-        let (mut dec, duration, _title) = match dec {
-            Some(d) => {
-                // 时长取 DB；查不到时用共享态现值兜底（置 0 会让进度条失效）
-                let bp0 = app.state::<BiliPlayer>();
-                let prev_dur = bp0.st.cur_duration_ms.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
-                let duration: f64 = rusqlite::Connection::open(&db)
-                    .ok()
-                    .and_then(|c| {
-                        c.query_row("SELECT duration FROM bili_tracks WHERE id=?1", [tid], |r| r.get(0))
-                            .ok()
-                    })
-                    .filter(|d: &f64| *d > 0.0)
-                    .unwrap_or(prev_dur);
-                (d, duration, String::new())
-            }
-            None => bili_build_decoder(&app, &db, tid)?,
-        };
-        use rodio::Source;
-        dec.try_seek(std::time::Duration::from_millis(ms))
-            .map_err(|e| format!("seek 定位失败: {e:?}"))?;
-        let bp = app.state::<BiliPlayer>();
-        let _ = bp.tx.send(bili_audio::BiliCmd::Play {
-            dec,
-            duration,
-            tid,
-            start_ms: ms,
-        });
-        eprintln!("[bili-seek] 重建解码器定位 {ms}ms（tid={tid}）");
-        Ok::<(), String>(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    // 定位保护窗口：定位期间的旧位置不应触发播完判定（网络源重建缓冲）
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    bp.st
+        .seek_guard_ms
+        .store(now_ms + 3000, std::sync::atomic::Ordering::Relaxed);
+    bp.tx
+        .send(bili_audio::BiliCmd::Seek(ms))
+        .map_err(|e| format!("播放线程不可用: {e}"))
 }
 
 #[tauri::command]
