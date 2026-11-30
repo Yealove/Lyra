@@ -231,10 +231,18 @@ const MIGRATIONS: &[Migration] = &[
     // 详情页"缓"徽标旁展示；清缓存/废缓存重置。旧缓存无记录显示纯"缓"
     (11, "在线曲缓存音质列",
      "ALTER TABLE bili_tracks ADD COLUMN cache_quality INTEGER;"),
+    // 在线封面统一 https：接口返回 http://i0.hdslb.com/... 时，发布版页面 origin
+    // （tauri://localhost / https://tauri.localhost）按混合内容拦掉明文图片，
+    // 封面加载失败；开发版页面在 http://localhost 下不触发，所以只在发布包暴露。
+    (12, "在线歌单封面统一 https",
+     "UPDATE bili_playlists SET cover='https://'||substr(cover,8) WHERE cover LIKE 'http://%';
+      UPDATE bili_tracks SET cover='https://'||substr(cover,8) WHERE cover LIKE 'http://%';
+      UPDATE bili_playlists SET cover='https:'||cover WHERE cover LIKE '//%';
+      UPDATE bili_tracks SET cover='https:'||cover WHERE cover LIKE '//%';"),
 ];
 
 /// 当前程序支持的库结构版本（有迁移条目时 = 末条版本号）
-const DB_VERSION: i64 = 11;
+const DB_VERSION: i64 = 12;
 
 fn run_migrations(conn: &Connection, db_path: Option<&PathBuf>) -> Result<(), String> {
     run_migrations_with(conn, db_path.map(|p| p as &std::path::Path), MIGRATIONS, DB_VERSION)
@@ -1534,6 +1542,50 @@ mod migrate_tests {
         assert_eq!(user_version(&conn), DB_VERSION);
         assert!(has_col(&conn, "bili_tracks", "pubdate"));
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// v12：在线封面 http:// 与协议相对 // 统一升级为 https（发布版混合内容拦截）
+    #[test]
+    fn v12_upgrades_bili_cover_urls() {
+        let p = tmp_db("v12cover");
+        {
+            let conn = open(&p).unwrap();
+            conn.execute_batch("PRAGMA user_version=11").unwrap();
+            conn.execute(
+                "INSERT INTO bili_playlists(name,cover,created_at,updated_at)
+                 VALUES('a','http://i0.hdslb.com/a.jpg',0,0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO bili_playlists(name,cover,created_at,updated_at)
+                 VALUES('b','//i1.hdslb.com/b.jpg',0,0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO bili_tracks(bvid,cid,title,cover,duration,playlist_id,position,added_at)
+                 VALUES('BV1',0,'t','http://i2.hdslb.com/c.jpg',0,1,0,0)",
+                [],
+            )
+            .unwrap();
+        }
+        let conn = open(&p).unwrap(); // v11 → v12
+        assert_eq!(user_version(&conn), DB_VERSION);
+        let get = |sql: &str| -> String { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            get("SELECT cover FROM bili_playlists WHERE name='a'"),
+            "https://i0.hdslb.com/a.jpg"
+        );
+        assert_eq!(
+            get("SELECT cover FROM bili_playlists WHERE name='b'"),
+            "https://i1.hdslb.com/b.jpg"
+        );
+        assert_eq!(
+            get("SELECT cover FROM bili_tracks WHERE bvid='BV1'"),
+            "https://i2.hdslb.com/c.jpg"
+        );
+        cleanup(&p);
     }
 
     /// 快照覆盖：重复迁移场景只保留最近一份快照，二次迁移不报错

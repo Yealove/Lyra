@@ -168,7 +168,7 @@ impl BiliClient {
         let m = &data["meta"];
         Ok(SeasonMeta {
             name: m["name"].as_str().unwrap_or("未命名合集").to_string(),
-            cover: m["cover"].as_str().map(|s| s.to_string()),
+            cover: m["cover"].as_str().map(https_url),
             total: m["total"].as_i64().unwrap_or(0),
             mid,
             season_id: sid,
@@ -197,7 +197,7 @@ impl BiliClient {
                 let m = &data["meta"];
                 meta_out = Some(SeasonMeta {
                     name: m["name"].as_str().unwrap_or("未命名合集").to_string(),
-                    cover: m["cover"].as_str().map(|s| s.to_string()),
+                    cover: m["cover"].as_str().map(https_url),
                     total: m["total"].as_i64().unwrap_or(0),
                     mid,
                     season_id: sid,
@@ -524,7 +524,7 @@ impl BiliClient {
                     title: strip_em(r["title"].as_str().unwrap_or("")),
                     upper: r["author"].as_str().unwrap_or("").to_string(),
                     duration: parse_hms(r["duration"].as_str().unwrap_or("")),
-                    cover: r["pic"].as_str().map(|s| s.to_string()),
+                    cover: r["pic"].as_str().map(https_url),
                     play: r["play"].as_i64().unwrap_or(0),
                     danmaku: r["danmaku"].as_i64().unwrap_or(0),
                     pubdate: r["pubdate"].as_i64(),
@@ -535,12 +535,27 @@ impl BiliClient {
     }
 }
 
+/// 图片地址归一：B 站接口经常返回 `http://i0.hdslb.com/...` 或协议相对 `//i0.hdslb.com/...`。
+/// 发布版页面 origin 是 `tauri://localhost` / `https://tauri.localhost`，明文 http 子资源
+/// 会被混合内容 / ATS 拦掉（封面直接不显示）；开发版页面在 http://localhost 下不触发，
+/// 所以只在该路径上看不出问题。所有封面统一升级成 https 再入库。
+pub fn https_url(s: &str) -> String {
+    let t = s.trim();
+    if let Some(rest) = t.strip_prefix("//") {
+        format!("https://{rest}")
+    } else if let Some(rest) = t.strip_prefix("http://") {
+        format!("https://{rest}")
+    } else {
+        t.to_string()
+    }
+}
+
 fn archive_from_json(a: &serde_json::Value) -> Option<Archive> {
     Some(Archive {
         bvid: a["bvid"].as_str()?.to_string(),
         title: a["title"].as_str().unwrap_or("").to_string(),
         duration: a["duration"].as_f64().unwrap_or(0.0),
-        cover: a["pic"].as_str().map(|s| s.to_string()),
+        cover: a["pic"].as_str().map(https_url),
         upper: None,
         cid: 0,
         pubdate: a["pubdate"].as_i64(),
@@ -1395,6 +1410,15 @@ pub fn download_track(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 封面地址归一：明文 http 与协议相对地址都要升级成 https，https 保持不变
+    #[test]
+    fn cover_urls_upgrade_to_https() {
+        assert_eq!(https_url("http://i0.hdslb.com/x.jpg"), "https://i0.hdslb.com/x.jpg");
+        assert_eq!(https_url("//i1.hdslb.com/y.jpg"), "https://i1.hdslb.com/y.jpg");
+        assert_eq!(https_url("https://i2.hdslb.com/z.jpg"), "https://i2.hdslb.com/z.jpg");
+        assert_eq!(https_url("  http://a.example/b  "), "https://a.example/b");
+    }
 
     /// WBI mixin key 派生（向量以真实 API 端到端验证为准——real_wbi_search
     /// 通过即签名正确；文档记忆向量末 4 位曾记错，勿再按 "...ba8" 改回）
