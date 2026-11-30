@@ -3,6 +3,7 @@
 mod audio;
 mod bili;
 mod bili_audio;
+mod bili_cover;
 mod bili_proxy;
 mod cache;
 mod db;
@@ -2198,6 +2199,18 @@ fn bili_resume(bp: State<'_, BiliPlayer>) {
 #[tauri::command]
 fn bili_stop(bp: State<'_, BiliPlayer>) {
     bp.stop();
+}
+
+/// 在线封面本地缓存：首次联网下载到 `<app data>/bili_covers/`，
+/// 返回 URL → 本地绝对路径（前端 convertFileSrc 转 asset URL 后替换 img src）。
+#[tauri::command]
+async fn cache_bili_covers(
+    app: AppHandle,
+    urls: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    tauri::async_runtime::spawn_blocking(move || bili_cover::ensure_many(&app, urls))
+        .await
+        .map_err(|e| format!("封面缓存任务失败: {e}"))
 }
 
 /// 缓存单曲：后台线程下载，进度/完成走事件
@@ -5434,6 +5447,7 @@ fn main() {
             bili_seek,
             bili_set_volume,
             bili_cache_track,
+            cache_bili_covers,
             bili_cache_playlist,
             get_bili_cache_info,
             clear_bili_cache,

@@ -44,6 +44,34 @@ function cover(coverPath, title, size, radius) {
   return `<div class="cover flat" style="${style}${cstyle(title || 'Lyra')}"><span class="init" style="font-size:${Math.max(11, size * .3)}px">${(title || '?').slice(0, 2)}</span></div>`;
 }
 
+/* ================= 在线封面本地缓存 =================
+   后端把 hdslb 封面按 URL 哈希落盘（<app data>/bili_covers/），这里把已缓存的
+   img 就地换成本地 asset URL：首屏仍可先用远程地址，下载/命中后无缝切本地，
+   断网时只要之前看过就能显示。 */
+const BILI_COVER = new Map();         // 远程 URL → 本地 asset URL
+const BILI_COVER_PENDING = new Set(); // 下载中的 URL，防重复请求
+function biliCoverSwap() {
+  if (!BILI_COVER.size) return;
+  for (const img of document.images) {
+    const raw = img.getAttribute('src');
+    if (!raw) continue;
+    const hit = BILI_COVER.get(raw);
+    if (hit) img.setAttribute('src', hit);
+  }
+}
+function warmBiliCovers(list) {
+  const need = [...new Set((list || []).filter(u =>
+    typeof u === 'string' && u.startsWith('https://') && !BILI_COVER.has(u) && !BILI_COVER_PENDING.has(u)))];
+  if (!need.length) { biliCoverSwap(); return; }
+  need.forEach(u => BILI_COVER_PENDING.add(u));
+  invoke('cache_bili_covers', { urls: need }).then(map => {
+    for (const [u, p] of Object.entries(map || {})) BILI_COVER.set(u, convertFileSrc(p));
+  }).catch(() => {}).finally(() => {
+    need.forEach(u => BILI_COVER_PENDING.delete(u));
+    biliCoverSwap();
+  });
+}
+
 /* ================= 数据刷新 ================= */
 async function refresh() {
   rebuildArtistSet();
@@ -52,6 +80,7 @@ async function refresh() {
     invoke('bili_list_playlists').catch(() => []),
   ]);
   L.albums = albums; L.tracks = tracks; L.playlists = pls; L.biliPlaylists = bpls;
+  warmBiliCovers(bpls.map(p => p.cover));
   render();
 }
 
@@ -2600,6 +2629,7 @@ async function loadOnlineView() {
   // 后端已清 has_new（打开即已读）：同步内存并刷新侧栏角标
   if (p?.hasNew) { p.hasNew = false; renderSide(); }
   const { playlist: pl, tracks, hiddenCount } = BILI_DETAIL;
+  warmBiliCovers([pl.cover, ...tracks.map(t => t.cover)]);
   // 封面：合集/视频封面直连（referrerpolicy 规避 B 站图床防盗链），无封面用色块
   const col = document.getElementById('biliCollage');
   if (col) col.innerHTML = pl.cover
@@ -3290,6 +3320,7 @@ async function biliAddGo(targetPid) {
   let pv;
   try { pv = await invoke('bili_parse_preview', { url }); }
   catch (e) { btn.disabled = false; btn.textContent = '识别并添加'; box.innerHTML = `<p class="desc" style="color:var(--err,#e5484d)">${esc(String(e))}</p>`; return; }
+  warmBiliCovers([pv.cover, ...(pv.pages || []).map(x => x.cover)]);
   if (pv.kind === 'season') {
     // 合集：预览 + 订阅勾选；已指定歌单则合并加入
     box.innerHTML = `
@@ -3936,6 +3967,7 @@ async function renderBiliQueue() {
   try { v = await invoke('bili_queue_list'); } catch { return; }
   const q = v.tracks || [], idx = v.index ?? -1;
   BILI_QUEUE = q;
+  warmBiliCovers(q.map(t => t.cover));
   const sig = 'b:' + q.map(x => x.id).join(',') + '|' + idx;
   if (sig === lastQSig) return;
   lastQSig = sig;
@@ -4789,6 +4821,7 @@ async function doRemoveRoot(path, btn) {
         ? { tid, title: found.title, cover: found.cover, upper: found.upper, bvid: found.bvid, page: found.page, pid: e.payload.pid ?? state.biliNow?.pid }
         : { tid, title: e.payload.title || '在线曲目', cover: null, upper: null, bvid: e.payload.bvid || null, page: 1, pid: e.payload.pid ?? state.biliNow?.pid };
     }
+    if (state.biliNow?.cover) warmBiliCovers([state.biliNow.cover]);
     lastNpId = null; // 强制重绘播放条
     syncVideoBtn();
     // 歌词页开着：切歌立即刷新为新曲歌词（与本地曲切歌行为一致）
