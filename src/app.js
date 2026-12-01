@@ -115,6 +115,7 @@ function renderCrumb() {
   crumb.innerHTML = s;
 }
 function go(v, id) {
+  closeLyrics(); // 歌词页覆盖主视图：导航前先收起，否则目标页在底下切换、看起来"点了没反应"
   if (typeof v === 'string' && v !== state.view || (v === state.view && id !== undefined)) {
     // 历史栈（goBack 用）
     state.hist.push({ view: state.view, albumKey: state.albumKey, artist: state.artist, playlistId: state.playlistId, smartKind: state.smartKind, biliPid: state.biliPid });
@@ -134,6 +135,7 @@ function go(v, id) {
   if (v === 'online') loadOnlineView();
 }
 function goBack() {
+  closeLyrics();
   const prev = state.hist && state.hist.pop();
   if (!prev) { go('albums'); return; }
   Object.assign(state, { view: prev.view, albumKey: prev.albumKey, artist: prev.artist, playlistId: prev.playlistId, smartKind: prev.smartKind });
@@ -4090,6 +4092,12 @@ async function toggleLyrics() {
   lyrics.classList.toggle('open');
   btnLyrics.classList.toggle('on', lyrics.classList.contains('open'));
   if (lyrics.classList.contains('open')) await refreshLyricsView();
+}
+/// 收起歌词页（不刷新、不发请求）；导航跳转时调用
+function closeLyrics() {
+  if (!lyrics.classList.contains('open')) return;
+  lyrics.classList.remove('open');
+  btnLyrics.classList.remove('on');
 }
 /* ---- 在线曲歌词（LRCLIB 手动搜索） ---- */
 let BILI_LY_SEARCH = []; // 搜索结果暂存（点击保存用索引引用，避免把 LRC 塞进 onclick）
